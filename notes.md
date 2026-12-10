@@ -2278,3 +2278,215 @@ distinct rotate item, report that gap line as exhausted rather than inventing on
 plan, issue the rotate command/click and assert the parsed `/buildinggadgets2` readout
 names the rotated cell count (e.g. 1↔3 for the two rigs above) with `0 placed, 0
 removed`, and `SELFTEST=1` inverts it.
+
+## Rotate gadget — artefact check: gap line exhausted (no version, 2026-11-24)
+
+Skills: superpowers/using-superpowers,brainstorming,writing-plans,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-port
+
+The "Next slice" above proposed the rotate gadget, with an explicit first check: the jar may name
+`GadgetCopyPaste`, `RotatePayload` and `PacketRotate` without shipping a distinct rotate *item id*, in
+which case the gap line is exhausted and no version ships. **That is what the artefact shows. No
+version, no package, no code change: 0.2.10 stays the delivered version.**
+
+### Evidence — every rotate id/name in the jar and source, and what each means
+
+| Id / name | Where | What it actually is |
+|---|---|---|
+| `gadget_building`, `gadget_exchanging`, `gadget_copy_paste`, `gadget_cut_paste`, `gadget_destruction`, `template_manager`, `template`, `redprint` | `Registration.java:52,60-66` (every `ITEMS.register(...)`); the 5 gadget models + recipes in the jar; the `item.buildinggadgets2.*` lang keys | **The complete item set. There is no `gadget_rotate`.** A literal `gadget_rotate` scan of every jar entry and the whole source tree found 0 hits. |
+| `buildinggadgets2:rotate_payload` | `common/network/data/RotatePayload.java` — a record with `StreamCodec.unit(INSTANCE)` (a **zero-field/unit** payload) | A network *message*, not an item. |
+| `PacketRotate` | `common/network/handler/PacketRotate.java:27-47` | A network *handler*: reads the held gadget's stored cell list, calls `StatePos.rotate90Degrees(...)`, writes it back. An operation on an existing gadget. |
+| `buildinggadgets2.radialmenu.rotate` = "Rotate" | `en_us.json:58` (+ the other langs), `ModeRadialMenu.java:211-213` | A client **radial-menu button** that sends `new RotatePayload()` — a GUI control. |
+| `RotatePayload.INSTANCE` send | `client/events/EventKeyInput.java:54` | A client **key-bind** send — an input path, not an item. |
+| `StatePos.rotate90Degrees` | `util/datatypes/StatePos.java:73-105` | The pure transform of a stored cell list (rotate each pos and state `CLOCKWISE_90`). |
+| `mech_rotate.json` | Patchouli `en_us/entries/mech_rotate.json` | States it plainly: *"Rotate will allow the player to rotate a Copy Paste **or Cut Paste** around the starting point."* |
+| `BaseGadget.rotateModes(ItemStack)` | `common/items/BaseGadget.java:179-184` | Unrelated: cycles the registered **building modes** (a different key bind). |
+
+There is no item model `models/item/gadget_rotate.json`, no `recipe/gadget_rotate.json`, no
+`item.buildinggadgets2.gadget_rotate` lang key and no creative-tab entry for rotate. The only
+"rotate" jar entries are the two network classes, GUI/book textures and the Patchouli entry.
+
+### Ruling
+
+The rotate family is **not a separate item**; it is an operation on the already-ported Copy Paste /
+Cut Paste gadgets, reached only through a client key bind or the radial GUI — input paths the pin does
+not stamp (the same reason the mode wheel is a command). There is no jar item to carry, so there is
+no behaviour slice that can add an item id/recipe/model without inventing one. The gap line
+*`rotate/cut gadgets, anchor, GUI, wheel screen | not ported — later slices`* is **exhausted for
+rotate**: cut, copy/paste, destruction and exchange are already carried (0.2.7–0.2.10); rotate,
+anchor, GUI and wheel remain out of scope for this tier/pin. The tree and package are byte-unchanged
+from 0.2.10; no manifest bump, no rebuild. The 22 existing e2e logs stay green.
+
+## Next slice
+
+No implementable family remains on the gap line: the remaining items (anchor, GUI, wheel screen,
+preview) are held by measured API gaps (`blocked(no-client-held-stack-components)` for preview, the
+client-only input paths for the wheel/GUI), and rotate has no item. The next campaign action is a
+new pin's audit (a repin delta may stamp the client-held-stack or cancellable-placement surface that
+lifts those holds), not another slice of this port at 0.2.10.
+
+## Slice — re-cut at `11cd443` + the pin-delta audit (2026-12-09, SDK 11cd443, version 0.2.11)
+
+Skills: superpowers/using-superpowers,brainstorming,writing-plans,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+**Family: none implementable — the pin-delta audit the `## Next slice` above asked for, executed.**
+The previous `## Next slice` said: *"The next campaign action is a new pin's audit (a repin delta may
+stamp the client-held-stack or cancellable-placement surface that lifts those holds), not another
+slice of this port at 0.2.10."* The campaign re-pinned `0a875da` → `11cd443` on 2026-12-09, so this is
+that audit — the first thing the ruling requires of a held port — and it is the deliverable that
+carries a version, not an invented family.
+
+### Manifest diff (the mechanical re-cut)
+
+```
+-version = "0.2.10"                     +version = "0.2.11"
+-horizon = "0a875da91dbb…f51a"          +horizon = "11cd4438f756aa5ed1fb90802dfde0cf7a9e38be"
+ mixins  = "e59da909…a906f0"             (unchanged: the pin's own mixins revision)
+game    = "26.3"                         (unchanged)
+Cargo.toml version 0.2.10 -> 0.2.11      (reconciled with the manifest: the manifest is the identity)
+```
+
+Done by `ports/tools/repin-port.sh buildinggadgets2 --bump patch --apply`; it also staged
+`.horizon/sdk/` from `ports/_shared/sdk/11cd443/` and removed the two retired SDK caches. No source,
+content or manifest field other than those two lines moved.
+
+### The delta, measured (not assumed)
+
+Evidence: `ports/_shared/evidence/buildinggadgets2/repin-11cd443/pin-delta.md`.
+
+| collection | `0a875da` | `11cd443` | added | removed |
+|---|---:|---:|---:|---:|
+| hooks | 749 | 819 | +70 | **0** |
+| traits | 219 | 231 | +12 | **0** |
+| handles | 1,795 | 1,930 | +135 | **0** |
+| functions | 63 | 68 | +5 | **0** |
+| types | 1,656 | 1,834 | +178 | **0** |
+
+Strictly additive, exactly as `ARCHITECTURE.md` §5 rules. **None of the four surfaces this port is held
+by is in it**, so the hold is unchanged at the new pin:
+
+| hold | what it needs | `11cd443` |
+|---|---|---|
+| `blocked: no-cancellable-placement` | a placement call naming the acting **real** player that runs protection and border checks per cell | **still absent** — `PlayerRef::perform_action`'s doc is unchanged (*"a fake player acts…"*) and `ActionRefused::NotFake` still refuses a real one; `PlayerRef::place_block` still says *"no check that the block may be placed there (survival, entity obstruction, build permission, spawn protection)"*; `LevelRef::set_block` is still actor-free |
+| `blocked(no-client-held-stack-components)` | a client-side read of the main-hand stack **with its components** | **still absent** — `render_hand` and `render_level_stage` are unchanged (both `side = "client"`, present at both pins). The one new inventory handle, `PlayerRef::update_inventory_slot`, is **`Side: server`** and *writes* a slot |
+| `blocked(no-render-block-surface)` | a stamped block-class query answering upstream's `RenderBlock` | **still absent** — no added hook, type or handle names a render block |
+| mode wheel / GUI screens | a client→server action path for a keybind | **still absent** — no added client action/packet helper |
+
+**The two new hook names that look like they might lift the placement hold, and why neither does:**
+
+- **`hook:can_place_item`** — `side = server`, `contract = replace`, args `(pos, &ModBlockEntity, slot,
+  &ItemStack)`. Its own doc: *"Whether `stack` may be placed into `slot` of the mod container block
+  entity `entity`… (vanilla's `Container.canPlaceItem`), checked by every shared container insertion
+  path: hoppers, droppers, `/loot insert`"*. That is **container slot admission**, not world
+  placement: it has no world position to veto and no acting player.
+- **`hook:may_place_on_v2`** — `side = server`, args `(state, ground, ground_pos)`. Its doc: vanilla's
+  `may_place_on` *"for the world generation of the server: while a feature places the plant"*. Worldgen
+  only, no player, no protection veto.
+
+### Verdict — `blocked(no-cancellable-placement)`, carried unchanged
+
+The port's own gap line *`the block writes and the item payment | held — blocked(no-cancellable-placement)`*
+stands. The build still plans exactly the upstream cell set and still **writes nothing and spends
+nothing**, which is what the legs below assert on the re-cut bytes.
+
+### Gate lines (all at `11cd443`)
+
+| Check | Result |
+|---|---|
+| `cargo test --locked` (forwarded slot) | **71 passed**, 0 failed |
+| `cargo clippy --all-targets --locked -- -D warnings` | `CLIPPY_EXIT:0` |
+| `cargo fmt --check` | `FMT_EXIT:0` |
+| `cargo horizon-mod check --kind mod .` | `Building Gadgets 2 uses 284 items of the API … **Made for 11cd443.**`, exit 0 |
+| `cargo horizon-mod fits --kind mod . --build 11cd443` | `11cd443  made for`, exit 0 |
+| `launcher-game.sh build buildinggadgets2` | `native-11cd443-4b171fd8c92c built and selected`, `buildinggadgets2 0.2.11` |
+| e2e default (`e2e-default.log`) | **`PASS` + `EXIT:0`** |
+| e2e `SELFTEST=1` (`e2e-selftest.log`) | **`FAIL` + `EXIT:1`** — *"all 24 phases rejected a deliberately wrong expectation (40 assertions)"* |
+| `check-e2e-logs.py buildinggadgets2 --strict` | **logs=6 ok=6** missing-exit=0 bad-exit=0 |
+| `check-skills.py --notes ports/buildinggadgets2 --strict` | **`SKILLS GATE: PASS`** |
+
+**The assertion that could fail.** The default leg's `PASS` is not self-certifying: the same 24 phases
+run under `SELFTEST=1` with one cell too many expected in every reply, and **all 24 reject** — e.g.
+
+```
+SELFTEST: cut_control: the status reply was 'Cut Paste Gadget: range 5, cut 3 cells, 0 placed,
+0 removed (blocked: no-cancellable-placement)', expected '… cut 1 cells …'
+```
+
+So a readout that ignored the world would pass neither leg: the paired rigs (1-with-refusals vs
+3-with-stones) plus the inverted run make an always-1 or always-3 answer fail.
+
+### Package (rebuilt at the pin, from this tree)
+
+`buildinggadgets2.hmod` **76,765 B**, sha256
+`563fd8d6f1786887fe80a5216cc2d10c313d080e7efa8f0bb5d07564ae1e1f1d`, declared version **0.2.11**,
+archive manifest names `horizon = "11cd4438f756aa5ed1fb90802dfde0cf7a9e38be"`. It is **4 B smaller**
+than the 0.2.10 package (76,741 B) with the same file set: the version string in the archive manifest
+is the only content difference. The game leg was built from these bytes
+(`native-11cd443-4b171fd8c92c`), so what the two e2e runs exercised is what ships.
+
+### Coverage table — unchanged except the rows this slice re-verified
+
+Every row of `### Coverage — every family in the jar (0.2.10)` keeps its verdict; this slice changed no
+behaviour, so none moves to `tested`. The rows that are `held`/`blocked` were **re-checked against the
+new pin's surface** and stay as written:
+
+| Family | Status at `11cd443` |
+|---|---|
+| the block writes and the item payment | **still held** — `blocked(no-cancellable-placement)`, re-measured above |
+| preview | **still** `blocked(no-client-held-stack-components)`, re-measured above |
+| destruction / exchange / cut `RenderBlock` clause | **still** `blocked(no-render-block-surface)`, re-measured above |
+| all other rows (8 modes, cleanBlockState, deny tag, five recipes, four gadget plan readouts) | **tested**, unchanged, re-run green in both legs |
+
+### Gaps (0.2.11)
+
+Unchanged from 0.2.10 except that each hold is now **pinned to a date and a pin**: the holds were
+re-verified against `11cd443`'s 819 hooks / 1,930 handles / 1,834 types and none of the four has a
+surface there. `check` reports the package "portable… carries forward automatically", so the next
+re-cut is mechanical rather than a re-audit.
+
+### Changelog (0.2.11)
+
+> **Building Gadgets 2 0.2.11** — re-cut at the campaign pin
+> `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` (`0a875da` retired: its release assets answer 404, so no
+> 0.2.10 package can be rebuilt). No behaviour change: the same eight modes, the same cleaned selection,
+> the same `buildinggadgets2:deny` tag, the same five carried recipes and the same four destination-plan
+> gadgets, re-verified green in game on the new SDK. The pin-delta audit measured 819 hooks / 1,930
+> handles / 1,834 types (+70/+135/+178, **0 removals**) and found **none** of the four surfaces this
+> port is held by, so the build stays held (`blocked: no-cancellable-placement`), the preview stays
+> `blocked(no-client-held-stack-components)` and the `RenderBlock` clause stays
+> `blocked(no-render-block-surface)` — each now recorded against this pin and date rather than the
+> retired one. The two new placement-named hooks (`can_place_item`, `may_place_on_v2`) are container-slot
+> admission and worldgen plant placement respectively, and neither can veto a gadget's destination cell.
+
+## Next slice
+
+**Family:** none — the gap list is exhausted for this tier, and that is now a measured claim at two
+pins, not one. Every remaining `not ported`/`held`/`blocked` row of the 0.2.10 coverage table was
+re-checked against `11cd443`'s full surface this slice and stayed blocked for a named reason (the table
+under *"The delta, measured"* above): `blocked: no-cancellable-placement`,
+`blocked(no-client-held-stack-components)`, `blocked(no-render-block-surface)`, and the client-only
+input paths for the wheel/GUI.
+
+**The one family the previous slices never graded**, found while auditing the jar's item set against
+the port's, is worth naming rather than silently leaving: upstream registers **`template_manager`,
+`template` and `redprint`** (`Registration.java:52,60-66`; the jar ships
+`models/item/{template,template_manager,redprint}.json`, `models/block/template_manager.json` with four
+`template_manager_*` textures, the `template_manager` recipe `iri/prp/ili`, and the lang keys
+`block.buildinggadgets2.template_manager`, `item.buildinggadgets2.template|redprint`). The `## Rotate
+gadget` section listed these ids but only ruled on rotate. **They are a `machines`-tier family** — a
+block entity with an item inventory, a `MenusRegistrar`/`MenuPart` screen for naming and listing
+templates, and a redprint item that writes a template file — so they are **not** a `logic`-tier slice
+of this port. The pin does now stamp the container/menu surface
+(`trait:MenusRegistrar`, `trait::item::menu::SlotView`, `hook:can_place_item`,
+`handle:BlockEntityRef::{item_slot,set_item_slot,data_slots}`, `capability:horizon:items`), so a future
+`machines`-tier dispatch for this mod is **not** obviously blocked — but it is a different tier, a
+different shape and several slices, and it must be scheduled as such rather than smuggled into a
+`logic` slice. A brief for it should first `grep` the pin for the screen/template-name input path, since
+the port's own history is that the client input paths are where this pin falls short.
+
+**In-game assertion for that family, when it is scheduled:** craft the Template Manager, place it,
+assert `ctl block` reads `buildinggadgets2:template_manager` with its `facing`, open the menu, copy a
+3×1×1 stone rig through it, and assert the parsed screen/inventory names one template whose cell count
+is 3 — with a `SELFTEST=1` run asserting 1, which must reject.
+
+**Otherwise:** nothing in `ports/buildinggadgets2/**` is dispatchable at `11cd443` under the current
+tier. The next action for this port is not a slice.
