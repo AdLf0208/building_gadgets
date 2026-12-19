@@ -23,7 +23,12 @@ the clicked block, refusing air, a `destroy_speed < 0` block (bedrock) and a
 count with `0 placed, 0 removed` (exchange, Copy/Paste and Cut/Paste) or `0 removed`
 (destruction). Upstream's `RenderBlock` clause is recorded
 `blocked(no-render-block-surface)` — the pin has no stamped block-class query.
-Nothing is removed, swapped or pasted.
+Nothing is removed, swapped or pasted. Every gadget also has its own upstream FE
+buffer (building 500000, exchanging 500000 at 100 FE a cell, Cut/Paste 5000000 at
+50, Copy/Paste 1000000, destruction 2000000 at 50), registered as that item's
+energy capability: a destination plan is capped to what the buffer pays for and
+names `not enough energy` when it is short (Copy's collection is free), and
+`/buildinggadgets2 energy <n>` reads and sets the held gadget's buffer.
 
 **The build is held in this version.** The SDK at the campaign pin has no
 placement call that names the acting player *and* lets a protection mod cancel
@@ -45,17 +50,17 @@ against the pinned game build; the SDK in `.horizon/sdk/` is fetched by
 `cargo horizon-mod` and never packed.
 
 ```text
-horizon-mod.toml               id, version 0.2.10, api 0.2, side both, [native] pins
+horizon-mod.toml               id, version 0.2.18, api 0.2, side both, [native] pins
 Cargo.toml                     one crate; the only dependency is horizon-mod-api
 src/lib.rs                     the one `impl Hooks` (five item parts, component, commands, wheel)
-src/support.rs                 game glue: component, inventory, the cleaned selection, the four destination plans, commands, wheel
-src/runtime.rs                 pure mode planners, the selection rules (deny tag, cleanBlockState), the shared destruction/exchange/Copy/Cut destination rule and plans, the placement hold, the border gate (71 tests)
-assets/buildinggadgets2/       item definitions, models, textures, lang (five gadgets)
-data/buildinggadgets2/         item behaviour rows, recipes, advancements, tab, the deny tag
+src/support.rs                 game glue: component, inventory, the cleaned selection, the four destination plans, the template manager's container/menu/store, commands, wheel
+src/runtime.rs                 pure mode planners, the selection rules (deny tag, cleanBlockState), the shared destruction/exchange/Copy/Cut destination rule and plans, the per-gadget FE buffers, the placement hold, the border gate, the template rules and redprint store (112 tests)
+assets/buildinggadgets2/       item definitions, models, textures, lang (five gadgets, template, redprint, manager)
+data/buildinggadgets2/         item behaviour rows, the template manager block and menu, recipes, advancements, tab, the deny tag
 LICENSE, LICENSE-NOTICE.md     the MIT text and where the port came from (packed)
 icon.png                       optional package icon (packed)
 buildinggadgets2.hmod          the delivered package
-tools/e2e.sh                   fail-capable in-game check (five recipes, every mode, borders, the deny tag, the cleaned selection, all four destination plans)
+tools/e2e.sh                   fail-capable in-game check (five recipes, every mode, borders, the deny tag, the cleaned selection, all four destination plans, the template manager's menu and container)
 tools/craft_gadget.py          crafts the carried building recipe in a real crafting table
 tools/craft_destruction.py     crafts the carried destruction recipe in a real crafting table
 tools/craft_exchanging.py      crafts the carried exchange recipe in a real crafting table
@@ -70,15 +75,14 @@ Run these in the port; the SDK layout needs no staging (`CARGO_INCREMENTAL=0`,
 no `--target-dir`).
 
 ```sh
-CARGO_INCREMENTAL=0 cargo test                            # 71 runtime tests
+CARGO_INCREMENTAL=0 cargo test                            # 112 runtime/support tests
 CARGO_INCREMENTAL=0 cargo clippy --all-targets -- -D warnings
 cargo fmt --check                                          # NOT --all: it would format the SDK
 rm -f Cargo.lock                                           # a packed lock changes the artifact
 CARGO_INCREMENTAL=0 cargo horizon-mod build                # -> target/horizon-mod/buildinggadgets2.hmod
 cp target/horizon-mod/buildinggadgets2.hmod ./buildinggadgets2.hmod
 cargo horizon-mod check buildinggadgets2.hmod              # the registry's own check
-cargo horizon-mod fits buildinggadgets2.hmod --build 0a875da
-cargo horizon-mod fits buildinggadgets2.hmod --build 0b14f8a
+cargo horizon-mod fits buildinggadgets2.hmod --build 7ec3f5b
 ```
 
 ## In-game check
@@ -89,7 +93,7 @@ native mod is compiled into `horizon-client`:
 ```sh
 ports/tools/launcher-game.sh build buildinggadgets2
 eval "$(ports/tools/launcher-game.sh env buildinggadgets2)"
-bash tools/e2e.sh                    # 5 recipes + 9 modes + 2 borders + 3 deny-tag + 2 clean-state + 2 destruction + 2 exchange + 2 Copy/Paste + 2 Cut/Paste phases: PASS
+bash tools/e2e.sh                    # 5 recipes + 9 modes + 2 borders + 3 deny-tag + 2 clean-state + 2 destruction + 2 exchange + 2 Copy/Paste + 2 Cut/Paste + 2 gadget-energy + manager/template/redprint phases: PASS
 GAME=$CONTROL_GAME bash tools/e2e.sh # no package: FAIL (recipe/id unknown)
 SELFTEST=1 bash tools/e2e.sh         # every phase inverted: FAIL
 ```
@@ -118,6 +122,16 @@ there (3 cells), with the exact action bar and parsed `/buildinggadgets2` replie
 asserted in both directions by `SELFTEST=1`.
 Neither rig loses or gains a block.
 
+The energy phase closes the FE family: the gadget's buffer is charged through its item energy
+capability and read back from `/buildinggadgets2` (`energy <n>/500000`), and one held click per
+budget asserts the exact number of cells 50 FE pays for (0 FE → 0 cells and the reply names
+`not enough energy`, 100 → 2, 250 → 5, a full buffer → all 8 of the grid plan) while a creative
+player gets the whole plan from an empty buffer. A held click spends nothing, so every readback
+is unchanged, and `SELFTEST=1` expects one cell more at each budget and rejects. Two more phases
+do the same for the other gadgets' buffers on a three-cell rig: the exchange buffer allows 0, 2
+and 3 cells at 0, 200 and 500000 FE (100 FE a cell) and the Cut/Paste buffer 2 at 100 FE (50 a
+cell), each read back from its own status line and each inverted under `SELFTEST=1`.
+
 ## Scope and gaps
 
 All eight building modes, the mode/place-on-top commands, the cleaned selection
@@ -125,9 +139,13 @@ All eight building modes, the mode/place-on-top commands, the cleaned selection
 and the per-destination placement gate (build permission, `mayUseItemAt`, the
 world border with its exclusive upper edges, a dedicated server's spawn
 protection), and the destruction, exchange, Copy/Paste and Cut/Paste gadgets' destination
-plans are ported; the writes themselves are held as described above. The radial
+plans are ported (each with its own FE buffer on the energy capability), as is the Template Manager family: its block and facing, its two-slot
+container, its template/redprint items, its menu (which opens with the two own slots and the
+player's inventory) and the redprint world store with its `/buildinggadgets2 redprint`
+commands; the writes themselves are held as described above. The radial
 mode wheel (a client screen),
-the anchor, undo, energy, the GUI/tooltip, bound inventories, the preview/
+the anchor, undo, the gadget GUI/tooltip, the manager screen's buttons and text
+field, bound inventories, the preview/
 build-animation queue, the actual block removal/swap/paste, the block-entity data
 copy the real paste needs, and the rotate gadget are deferred; see `notes.md`
 (its `## Review repair (0.2.4)` and `### Gaps` sections) for the exact list.
