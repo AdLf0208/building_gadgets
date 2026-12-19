@@ -30,6 +30,95 @@ pub const DEFAULT_RANGE: u32 = 1;
 /// Upstream's range slider (`ModeRadialMenu`) allows 1..=15.
 pub const MAX_RANGE: u32 = 15;
 
+/// Upstream's `Config.powerConfig` for the building gadget: `maxPower`, the FE its buffer holds.
+pub const MAX_ENERGY: u32 = 500_000;
+
+/// Upstream's `baseCost`: the FE one placed cell costs.
+pub const ENERGY_PER_CELL: u32 = 50;
+
+/// The token a held reply names when the buffer cannot pay for the whole plan.
+pub const NOT_ENOUGH_ENERGY: &str = "not enough energy";
+
+/// One gadget's FE buffer, from upstream's `Config.powerConfig`: the capacity its `maxPower`
+/// option sets and the FE its `baseCost` charges per cell of its operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EnergySpec {
+    /// The buffer's capacity (`maxPower`).
+    pub capacity: u32,
+    /// The FE one cell of the gadget's operation costs (`baseCost`).
+    pub per_cell: u32,
+}
+
+impl EnergySpec {
+    /// The building gadget: 500,000 FE, 50 per placed cell.
+    pub const BUILDING: Self = Self {
+        capacity: MAX_ENERGY,
+        per_cell: ENERGY_PER_CELL,
+    };
+    /// The exchanging gadget: 500,000 FE, 100 per exchanged cell.
+    pub const EXCHANGING: Self = Self {
+        capacity: 500_000,
+        per_cell: 100,
+    };
+    /// The Cut/Paste gadget: 5,000,000 FE, 50 per cell (checked during Cut, charged during Paste).
+    pub const CUT_PASTE: Self = Self {
+        capacity: 5_000_000,
+        per_cell: 50,
+    };
+    /// The Copy/Paste gadget: 1,000,000 FE, 50 per pasted cell (Copy itself is free).
+    pub const COPY_PASTE: Self = Self {
+        capacity: 1_000_000,
+        per_cell: 50,
+    };
+    /// The destruction gadget: 2,000,000 FE, 50 per destroyed cell.
+    pub const DESTRUCTION: Self = Self {
+        capacity: 2_000_000,
+        per_cell: 50,
+    };
+
+    /// `receiveEnergy` never overfills: the value clamped to the capacity.
+    #[must_use]
+    pub fn clamp(self, value: u32) -> u32 {
+        value.min(self.capacity)
+    }
+
+    /// The FE `cells` of this gadget's operation cost.
+    #[must_use]
+    pub fn cost(self, cells: usize) -> u32 {
+        self.per_cell
+            .saturating_mul(u32::try_from(cells).unwrap_or(u32::MAX))
+    }
+}
+
+/// Every gadget the package registers, with the display name its replies use and its FE
+/// buffer: upstream overrides `getEnergyMax`/`getEnergyCost` per gadget class and
+/// `BaseGadget` registers `Capabilities.EnergyStorage.ITEM` with them.
+pub const GADGETS: [(&str, &str, EnergySpec); 5] = [
+    (GADGET, "Building Gadget", EnergySpec::BUILDING),
+    (EXCHANGE_GADGET, "Exchanging Gadget", EnergySpec::EXCHANGING),
+    (CUT_GADGET, "Cut Paste Gadget", EnergySpec::CUT_PASTE),
+    (COPY_GADGET, "Copy Paste Gadget", EnergySpec::COPY_PASTE),
+    (
+        DESTROY_GADGET,
+        "Destruction Gadget",
+        EnergySpec::DESTRUCTION,
+    ),
+];
+
+/// The buffer of the gadget `id` names; `None` for an item that is not one of the five.
+#[must_use]
+pub fn gadget_energy(id: &str) -> Option<EnergySpec> {
+    let row = GADGETS.iter().find(|(gadget, ..)| *gadget == id);
+    row.map(|(.., spec)| *spec)
+}
+
+/// The display name of the gadget `id` names, as its replies say it.
+#[must_use]
+pub fn gadget_name(id: &str) -> Option<&'static str> {
+    let row = GADGETS.iter().find(|(gadget, ..)| *gadget == id);
+    row.map(|(_, name, _)| *name)
+}
+
 /// Vanilla's `server.properties` default for `spawn-protection` (blocks around the shared
 /// spawn): the value the server uses when its file does not carry the key.
 pub const VANILLA_SPAWN_PROTECTION: i32 = 16;
@@ -217,23 +306,27 @@ fn layer_plan(
     cells
 }
 
-/// The action bar line after a destruction plan is made: the count and the honest hold
-/// (the plan writes nothing, so 0 cells are removed).
+/// The action bar line after a destruction plan is made: the count the buffer pays for and
+/// the honest hold (the plan writes nothing, so 0 cells are removed).
 #[must_use]
-pub fn destroy_reply(count: usize) -> String {
-    let cells = if count == 1 { "cell" } else { "cells" };
+pub fn destroy_reply(cap: EnergyCap) -> String {
+    let cells = if cap.allowed == 1 { "cell" } else { "cells" };
     format!(
-        "Destruction Gadget: planned {count} {cells}, 0 removed (blocked: {NO_CANCELLABLE_PLACEMENT})"
+        "Destruction Gadget: planned {} {cells}, 0 removed (blocked: {NO_CANCELLABLE_PLACEMENT}{})",
+        cap.allowed,
+        cap.shortfall()
     )
 }
 
 /// The `/buildinggadgets2` status line while holding the destruction gadget. `None` is a gadget
-/// that has not planned yet, so its honest count is 0.
+/// that has not planned yet, so its honest count is 0. `energy` is its own FE buffer.
 #[must_use]
-pub fn destroy_status_reply(range: u32, planned: Option<usize>) -> String {
+pub fn destroy_status_reply(range: u32, planned: Option<usize>, energy: EnergyView) -> String {
     format!(
-        "Destruction Gadget: range {range}, planned {} cells, 0 removed (blocked: {NO_CANCELLABLE_PLACEMENT})",
-        planned.unwrap_or(0)
+        "Destruction Gadget: range {range}, planned {} cells, 0 removed, energy {}/{} (blocked: {NO_CANCELLABLE_PLACEMENT})",
+        planned.unwrap_or(0),
+        energy.stored,
+        energy.capacity
     )
 }
 
@@ -261,22 +354,27 @@ pub fn exchange_plan(
 }
 
 /// The action bar line after an exchange plan. The hold is explicit: the plan places
-/// nothing and removes nothing while `placement_hold()` stands.
+/// nothing and removes nothing while `placement_hold()` stands, and the count is what the
+/// exchange buffer pays for.
 #[must_use]
-pub fn exchange_reply(count: usize) -> String {
-    let cells = if count == 1 { "cell" } else { "cells" };
+pub fn exchange_reply(cap: EnergyCap) -> String {
+    let cells = if cap.allowed == 1 { "cell" } else { "cells" };
     format!(
-        "Exchanging Gadget: planned {count} {cells}, 0 placed, 0 removed (blocked: {NO_CANCELLABLE_PLACEMENT})"
+        "Exchanging Gadget: planned {} {cells}, 0 placed, 0 removed (blocked: {NO_CANCELLABLE_PLACEMENT}{})",
+        cap.allowed,
+        cap.shortfall()
     )
 }
 
 /// The `/buildinggadgets2` status line while the exchange gadget is held. `None` is a
-/// gadget that has not planned yet, so its honest count is 0.
+/// gadget that has not planned yet, so its honest count is 0. `energy` is its own buffer.
 #[must_use]
-pub fn exchange_status_reply(range: u32, planned: Option<usize>) -> String {
+pub fn exchange_status_reply(range: u32, planned: Option<usize>, energy: EnergyView) -> String {
     format!(
-        "Exchanging Gadget: range {range}, planned {} cells, 0 placed, 0 removed (blocked: {NO_CANCELLABLE_PLACEMENT})",
-        planned.unwrap_or(0)
+        "Exchanging Gadget: range {range}, planned {} cells, 0 placed, 0 removed, energy {}/{} (blocked: {NO_CANCELLABLE_PLACEMENT})",
+        planned.unwrap_or(0),
+        energy.stored,
+        energy.capacity
     )
 }
 
@@ -307,12 +405,15 @@ pub fn copy_reply(count: usize) -> String {
     )
 }
 
-/// The `/buildinggadgets2` status line while the Copy/Paste gadget is held.
+/// The `/buildinggadgets2` status line while the Copy/Paste gadget is held. `energy` is its
+/// own buffer; the Copy collection itself is free upstream, so its reply carries no cap.
 #[must_use]
-pub fn copy_status_reply(range: u32, planned: Option<usize>) -> String {
+pub fn copy_status_reply(range: u32, planned: Option<usize>, energy: EnergyView) -> String {
     format!(
-        "Copy Paste Gadget: range {range}, copied {} cells, 0 placed, 0 removed (blocked: {NO_CANCELLABLE_PLACEMENT})",
-        planned.unwrap_or(0)
+        "Copy Paste Gadget: range {range}, copied {} cells, 0 placed, 0 removed, energy {}/{} (blocked: {NO_CANCELLABLE_PLACEMENT})",
+        planned.unwrap_or(0),
+        energy.stored,
+        energy.capacity
     )
 }
 
@@ -334,22 +435,27 @@ pub fn cut_plan(world: &mut impl DestroyWorld, clicked: [i32; 3], range: u32) ->
     layer_plan(world, clicked, range, destroyable)
 }
 
-/// The action bar line after a Cut collection: the count and the honest hold (nothing is
-/// cut, so 0 cells are placed and 0 removed).
+/// The action bar line after a Cut collection: the count the cut buffer pays for and the
+/// honest hold (nothing is cut, so 0 cells are placed and 0 removed).
 #[must_use]
-pub fn cut_reply(count: usize) -> String {
-    let cells = if count == 1 { "cell" } else { "cells" };
+pub fn cut_reply(cap: EnergyCap) -> String {
+    let cells = if cap.allowed == 1 { "cell" } else { "cells" };
     format!(
-        "Cut Paste Gadget: cut {count} {cells}, 0 placed, 0 removed (blocked: {NO_CANCELLABLE_PLACEMENT})"
+        "Cut Paste Gadget: cut {} {cells}, 0 placed, 0 removed (blocked: {NO_CANCELLABLE_PLACEMENT}{})",
+        cap.allowed,
+        cap.shortfall()
     )
 }
 
-/// The `/buildinggadgets2` status line while the Cut/Paste gadget is held.
+/// The `/buildinggadgets2` status line while the Cut/Paste gadget is held. `energy` is its
+/// own buffer.
 #[must_use]
-pub fn cut_status_reply(range: u32, planned: Option<usize>) -> String {
+pub fn cut_status_reply(range: u32, planned: Option<usize>, energy: EnergyView) -> String {
     format!(
-        "Cut Paste Gadget: range {range}, cut {} cells, 0 placed, 0 removed (blocked: {NO_CANCELLABLE_PLACEMENT})",
-        planned.unwrap_or(0)
+        "Cut Paste Gadget: range {range}, cut {} cells, 0 placed, 0 removed, energy {}/{} (blocked: {NO_CANCELLABLE_PLACEMENT})",
+        planned.unwrap_or(0),
+        energy.stored,
+        energy.capacity
     )
 }
 
@@ -601,6 +707,125 @@ pub struct PlayerView {
     pub eye_y: f64,
 }
 
+/// A gadget stack's energy as one click reads it: the stored FE, the buffer's capacity and
+/// whether the player is creative (creative pays no energy, as it pays no items).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EnergyView {
+    /// The FE the stack's buffer holds.
+    pub stored: u32,
+    /// The buffer's capacity ([`MAX_ENERGY`] for the building gadget).
+    pub capacity: u32,
+    /// The FE one cell costs for this gadget ([`EnergySpec::per_cell`]).
+    pub per_cell: u32,
+    /// Whether the player is in creative mode.
+    pub creative: bool,
+}
+
+impl EnergyView {
+    /// The building gadget's buffer with `stored` FE (clamped to [`MAX_ENERGY`]) for a
+    /// `creative` player.
+    #[must_use]
+    pub fn new(stored: u32, creative: bool) -> Self {
+        Self::for_spec(EnergySpec::BUILDING, stored, creative)
+    }
+
+    /// `spec`'s buffer holding `stored` FE (clamped to its capacity) for a `creative` player.
+    #[must_use]
+    pub fn for_spec(spec: EnergySpec, stored: u32, creative: bool) -> Self {
+        Self {
+            stored: spec.clamp(stored),
+            capacity: spec.capacity,
+            per_cell: spec.per_cell,
+            creative,
+        }
+    }
+
+    /// How many of `planned` cells the buffer pays for: every one in creative, else
+    /// `stored / per_cell`, never above the plan (upstream's per-block
+    /// `hasEnoughEnergy` check).
+    #[must_use]
+    pub fn affordable(self, planned: usize) -> usize {
+        if self.creative {
+            return planned;
+        }
+        planned.min((self.stored / self.per_cell.max(1)) as usize)
+    }
+
+    /// Whether the buffer cannot pay for the whole plan; the reply then names
+    /// [`NOT_ENOUGH_ENERGY`].
+    #[must_use]
+    pub fn short(self, planned: usize) -> bool {
+        self.affordable(planned) < planned
+    }
+
+    /// The buffer after paying for `cells`: saturating, it never goes below zero.
+    #[must_use]
+    pub fn after(self, cells: usize) -> u32 {
+        self.stored.saturating_sub(self.cost(cells))
+    }
+
+    /// The FE `cells` cost at this gadget's `baseCost`.
+    #[must_use]
+    pub fn cost(self, cells: usize) -> u32 {
+        self.per_cell
+            .saturating_mul(u32::try_from(cells).unwrap_or(u32::MAX))
+    }
+}
+
+/// One gadget operation as its FE buffer allows it: the cells the buffer pays for (a prefix
+/// of the plan, which is what the held gadgets store) and the buffer as the click read it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EnergyCap {
+    /// The cells the buffer pays for, never more than `planned`.
+    pub allowed: usize,
+    /// The cells the operation planned before the cap.
+    pub planned: usize,
+    /// The buffer as the click read it.
+    pub energy: EnergyView,
+}
+
+impl EnergyCap {
+    /// The plan of `planned` cells under `energy`.
+    #[must_use]
+    pub fn new(planned: usize, energy: EnergyView) -> Self {
+        Self {
+            allowed: energy.affordable(planned),
+            planned,
+            energy,
+        }
+    }
+
+    /// Whether the buffer could not pay for the whole plan; the reply names
+    /// [`NOT_ENOUGH_ENERGY`].
+    #[must_use]
+    pub fn short(self) -> bool {
+        self.allowed < self.planned
+    }
+
+    /// The clause a short cap adds inside the reply's hold parentheses, or nothing.
+    #[must_use]
+    pub fn shortfall(self) -> &'static str {
+        if self.short() {
+            ", not enough energy"
+        } else {
+            ""
+        }
+    }
+}
+
+/// The FE a plan of `cells` costs at upstream's `baseCost` (the building gadget's).
+#[must_use]
+pub fn energy_cost(cells: usize) -> u32 {
+    EnergySpec::BUILDING.cost(cells)
+}
+
+/// Clamp a requested buffer value to the building gadget's capacity, as `receiveEnergy`
+/// never overfills.
+#[must_use]
+pub fn clamp_energy(value: u32) -> u32 {
+    EnergySpec::BUILDING.clamp(value)
+}
+
 /// What the planner reads from the world.
 pub trait World {
     /// Whether a block may be placed at `pos`: replaceable, inside the build
@@ -725,11 +950,15 @@ pub const fn placement_hold() -> Option<&'static str> {
 pub enum Attempt {
     /// The cells to write, in placement order.
     Cells(Vec<[i32; 3]>),
-    /// Place nothing. `allowed` cells passed the player's own gate and would have been
-    /// written, which keeps the gate observable in game while the modes are held.
+    /// Place nothing. `allowed` cells passed the player's own gate and the buffer, which
+    /// keeps the gate observable in game while the modes are held.
     Held {
-        /// How many cells the gate would have allowed.
+        /// How many cells the gate and the buffer would have allowed.
         allowed: usize,
+        /// How many the mode planned, before the buffer's cap.
+        planned: usize,
+        /// The buffer as the click read it.
+        energy: EnergyView,
     },
 }
 
@@ -737,25 +966,42 @@ pub enum Attempt {
 ///
 /// The plan still runs while held: it reads the world and asks [`World::can_place`], so a
 /// held click reports the cells it would have built (and the border and protection gate it
-/// applies) instead of hiding them.
+/// applies) instead of hiding them. `energy` caps them: a cell the buffer cannot pay for is
+/// not built, as upstream stops when the gadget runs out of FE.
 #[must_use]
-pub fn build(world: &mut impl World, mode: Mode, request: &BuildRequest) -> Attempt {
+pub fn build(
+    world: &mut impl World,
+    mode: Mode,
+    request: &BuildRequest,
+    energy: EnergyView,
+) -> Attempt {
     let cells = plan(world, mode, request);
+    let planned = cells.len();
+    let allowed = energy.affordable(planned);
     match placement_hold() {
         Some(_) => Attempt::Held {
-            allowed: cells.len(),
+            allowed,
+            planned,
+            energy,
         },
-        None => Attempt::Cells(cells),
+        None => Attempt::Cells(cells.into_iter().take(allowed).collect()),
     }
 }
 
-/// The action-bar reply to a held build click: the symbol it is blocked by and the honest
-/// count of what the gate would have allowed, so nothing is silently written.
+/// The action-bar reply to a held build click: the symbols it is blocked by and the honest
+/// count of what the gate would have allowed, so nothing is silently written. `planned` is the
+/// click's whole plan, which decides whether the buffer's shortfall is named.
 #[must_use]
-pub fn held_reply(allowed: usize) -> String {
+pub fn held_reply(allowed: usize, planned: usize, energy: EnergyView) -> String {
     let cells = if allowed == 1 { "cell" } else { "cells" };
+    let short = if energy.short(planned) {
+        format!(", {NOT_ENOUGH_ENERGY}")
+    } else {
+        String::new()
+    };
     format!(
-        "Building Gadget: held (blocked: {NO_CANCELLABLE_PLACEMENT}) - {allowed} {cells} would be allowed, 0 placed, 0 spent"
+        "Building Gadget: held (blocked: {NO_CANCELLABLE_PLACEMENT}{short}) - {allowed} {cells} would be allowed, 0 placed, 0 spent, energy {}/{}",
+        energy.stored, energy.capacity
     )
 }
 
@@ -1001,7 +1247,7 @@ fn grid(world: &mut impl World, cells: &mut Vec<[i32; 3]>, request: &BuildReques
 }
 
 /// A parsed `/buildinggadgets2` command.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GadgetCommand {
     /// `/buildinggadgets2`, `range` or `mode` alone: report the settings.
     Status,
@@ -1011,8 +1257,61 @@ pub enum GadgetCommand {
     SetMode(Mode),
     /// `/buildinggadgets2 placeontop <on|off>`: the `PLACE_ON_TOP` setting.
     SetPlaceOnTop(bool),
+    /// `/buildinggadgets2 energy <n>`: set the held gadget's FE buffer (the glue clamps it to
+    /// that gadget's own capacity).
+    SetEnergy(u32),
+    /// `/buildinggadgets2 template …`: the Template Manager's save/load/list,
+    /// the command stand-in for its blocked GUI.
+    Template(TemplateCommand),
+    /// `/buildinggadgets2 redprint …`: the world's named redprints.
+    Redprint(RedprintCommand),
     /// A command in this namespace that the slice does not implement.
     Invalid,
+}
+
+/// Parse the words after `template`: `save <name>`, `load <name>` or `list`.
+fn parse_template(verb: &str, words: &mut std::str::SplitWhitespace<'_>) -> GadgetCommand {
+    match verb {
+        "list" => match words.next() {
+            None => GadgetCommand::Template(TemplateCommand::List),
+            Some(_) => GadgetCommand::Invalid,
+        },
+        "save" | "load" => match words.next() {
+            Some(name) if valid_template_name(name) && words.next().is_none() => {
+                let name = name.to_owned();
+                GadgetCommand::Template(if verb == "save" {
+                    TemplateCommand::Save(name)
+                } else {
+                    TemplateCommand::Load(name)
+                })
+            }
+            _ => GadgetCommand::Invalid,
+        },
+        _ => GadgetCommand::Invalid,
+    }
+}
+
+/// Parse the words after `redprint`: `list`, `remove <name>` or `give <name>`
+/// (upstream's `RedprintCommand`).
+fn parse_redprint(verb: &str, words: &mut std::str::SplitWhitespace<'_>) -> GadgetCommand {
+    match verb {
+        "list" => match words.next() {
+            None => GadgetCommand::Redprint(RedprintCommand::List),
+            Some(_) => GadgetCommand::Invalid,
+        },
+        "remove" | "give" => match words.next() {
+            Some(name) if valid_template_name(name) && words.next().is_none() => {
+                let name = name.to_owned();
+                GadgetCommand::Redprint(if verb == "remove" {
+                    RedprintCommand::Remove(name)
+                } else {
+                    RedprintCommand::Give(name)
+                })
+            }
+            _ => GadgetCommand::Invalid,
+        },
+        _ => GadgetCommand::Invalid,
+    }
 }
 
 /// Parse a command line without its leading slash. `None` when the line is
@@ -1029,10 +1328,16 @@ pub fn parse_command(line: &str) -> Option<GadgetCommand> {
     };
     let Some(value) = words.next() else {
         return match verb {
-            "range" | "mode" | "placeontop" => Some(GadgetCommand::Status),
+            "range" | "mode" | "placeontop" | "energy" => Some(GadgetCommand::Status),
             _ => Some(GadgetCommand::Invalid),
         };
     };
+    if verb == "template" {
+        return Some(parse_template(value, &mut words));
+    }
+    if verb == "redprint" {
+        return Some(parse_redprint(value, &mut words));
+    }
     if words.next().is_some() {
         return Some(GadgetCommand::Invalid);
     }
@@ -1049,6 +1354,10 @@ pub fn parse_command(line: &str) -> Option<GadgetCommand> {
             "off" | "false" => Some(GadgetCommand::SetPlaceOnTop(false)),
             _ => Some(GadgetCommand::Invalid),
         },
+        "energy" => match value.parse::<u32>() {
+            Ok(energy) => Some(GadgetCommand::SetEnergy(energy)),
+            Err(_) => Some(GadgetCommand::Invalid),
+        },
         _ => Some(GadgetCommand::Invalid),
     }
 }
@@ -1056,17 +1365,28 @@ pub fn parse_command(line: &str) -> Option<GadgetCommand> {
 /// The action-bar reply to a status request. `selected` is the state string the gadget's component
 /// holds (`minecraft:stone`, or `minecraft:oak_door[facing=east,…]` once cleaned), so the readout
 /// shows exactly what a build would place. While [`placement_hold`] names a symbol it also says the
-/// build is held, so a player learns why a click does nothing before trying it.
+/// build is held, so a player learns why a click does nothing before trying it. `energy`, when the
+/// held gadget has a buffer (the building gadget), names its stored FE over the capacity.
 #[must_use]
-pub fn status_reply(mode: Mode, range: u32, selected: Option<&str>, place_on_top: bool) -> String {
+pub fn status_reply(
+    mode: Mode,
+    range: u32,
+    selected: Option<&str>,
+    place_on_top: bool,
+    energy: Option<EnergyView>,
+) -> String {
     let selected = selected.unwrap_or("none");
     let on_top = if place_on_top { "on" } else { "off" };
+    let energy = match energy {
+        Some(energy) => format!(", energy {}/{}", energy.stored, energy.capacity),
+        None => String::new(),
+    };
     let held = match placement_hold() {
         Some(symbol) => format!(", placement held (blocked: {symbol})"),
         None => String::new(),
     };
     format!(
-        "Building Gadget: mode {}, range {range}, block {selected}, place-on-top {on_top}{held}",
+        "Building Gadget: mode {}, range {range}, block {selected}, place-on-top {on_top}{energy}{held}",
         mode.path()
     )
 }
@@ -1075,6 +1395,15 @@ pub fn status_reply(mode: Mode, range: u32, selected: Option<&str>, place_on_top
 #[must_use]
 pub fn set_range_reply(range: u32) -> String {
     format!("Building Gadget range set to {range}")
+}
+
+/// The action-bar reply after a buffer change: the gadget it was made on and the value the
+/// stack now holds.
+#[must_use]
+pub fn set_energy_reply(name: &str, energy: EnergyView) -> String {
+    let stored = energy.stored;
+    let capacity = energy.capacity;
+    format!("{name} energy set to {stored}/{capacity}")
 }
 
 /// The action-bar reply after a mode change.
@@ -1090,6 +1419,524 @@ pub fn set_place_on_top_reply(enabled: bool) -> String {
         "Building Gadget place-on-top {}",
         if enabled { "on" } else { "off" }
     )
+}
+
+// --- The Template Manager (the machines slice) ---
+
+/// The Template Manager block: upstream's `TemplateManager`, an `EntityBlock` with a
+/// horizontal `facing`, a two-slot inventory and its own menu.
+pub const TEMPLATE_MANAGER: &str = "buildinggadgets2:template_manager";
+
+/// The Template item (`TemplateItem`): a saved structure under a name.
+pub const TEMPLATE_ITEM: &str = "buildinggadgets2:template";
+
+/// The Redprint item (`Redprint`): a template meant to travel to another player.
+pub const REDPRINT_ITEM: &str = "buildinggadgets2:redprint";
+
+/// The menu the manager opens (`TemplateManagerContainer`).
+pub const TEMPLATE_MENU: &str = "buildinggadgets2:template_manager";
+
+/// The manager's two inventory slots (`TemplateManagerContainer.SLOTS`).
+pub const TEMPLATE_SLOTS: usize = 2;
+
+/// Slot 0 holds the Copy/Cut Paste gadget its list is taken from or written to.
+pub const TEMPLATE_GADGET_SLOT: usize = 0;
+
+/// Slot 1 holds paper, a template or a redprint.
+pub const TEMPLATE_STORAGE_SLOT: usize = 1;
+
+/// Both slots hold one item (`SlotTemplateManager.getMaxStackSize` and
+/// `TemplateManagerHandler.getSlotLimit` both answer 1).
+pub const TEMPLATE_SLOT_LIMIT: u32 = 1;
+
+/// The manager's own screen measurements: a vanilla container panel, with the two
+/// own slots at the positions the Java container gives them
+/// (`TemplateManagerContainer.addOwnSlots`: x 132, y 18 and 63) and the player
+/// inventory below. The Java screen's exact GUI offsets are a later slice's.
+pub const TEMPLATE_SCREEN_WIDTH: f32 = 176.0;
+pub const TEMPLATE_SCREEN_HEIGHT: f32 = 166.0;
+pub const TEMPLATE_INVENTORY_X: f32 = 8.0;
+pub const TEMPLATE_INVENTORY_Y: f32 = 84.0;
+
+/// The two own slots' top-left corners on the screen, slot 0 first.
+pub const TEMPLATE_SLOT_POSITIONS: [[f32; 2]; TEMPLATE_SLOTS] = [[132.0, 18.0], [132.0, 63.0]];
+
+/// What a stack is to the manager's admission rule, classified by the glue against
+/// the item keys it resolved at registration (a hook without a host cannot read an
+/// item's id off the stack, so the classification is the glue's and the rule is here).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TemplateStackKind {
+    /// A Copy Paste or Cut Paste gadget.
+    CopyOrCutGadget,
+    /// `minecraft:paper`.
+    Paper,
+    /// This mod's template item.
+    Template,
+    /// This mod's redprint item.
+    Redprint,
+    /// Anything else.
+    Other,
+}
+
+/// `TemplateManagerHandler.isItemValid`: slot 0 takes a Copy or Cut Paste gadget,
+/// slot 1 paper, a template or a redprint, and no other slot takes anything.
+#[must_use]
+pub fn template_slot_accepts(slot: usize, kind: TemplateStackKind) -> bool {
+    match slot {
+        TEMPLATE_GADGET_SLOT => kind == TemplateStackKind::CopyOrCutGadget,
+        TEMPLATE_STORAGE_SLOT => matches!(
+            kind,
+            TemplateStackKind::Paper | TemplateStackKind::Template | TemplateStackKind::Redprint
+        ),
+        _ => false,
+    }
+}
+
+/// The manager screen's slot layout: its two own slots, each shown.
+#[must_use]
+pub fn template_screen_slots() -> Vec<Option<[f32; 2]>> {
+    TEMPLATE_SLOT_POSITIONS.iter().map(|at| Some(*at)).collect()
+}
+
+/// The horizontal direction a placed manager faces: upstream's
+/// `context.getHorizontalDirection().getOpposite()`, the block turning its front
+/// toward the player who placed it.
+#[must_use]
+pub fn placed_facing(player_facing: [i32; 3]) -> [i32; 3] {
+    [-player_facing[0], 0, -player_facing[2]]
+}
+
+/// The `facing` property value naming a horizontal direction, `None` for a
+/// vertical or zero one (the property has only the four horizontal values).
+#[must_use]
+pub fn facing_name(facing: [i32; 3]) -> Option<&'static str> {
+    match facing {
+        [0, 0, -1] => Some("north"),
+        [0, 0, 1] => Some("south"),
+        [-1, 0, 0] => Some("west"),
+        [1, 0, 0] => Some("east"),
+        _ => None,
+    }
+}
+
+// --- The manager's template save/load (the machines slice, 0.2.14) ---
+
+/// How far the ray that finds the manager reaches, in blocks: vanilla's block
+/// interaction range is 4.5 in survival and 5 in creative, so 5 finds the block
+/// a player could right-click.
+pub const TEMPLATE_REACH: f64 = 5.0;
+
+/// The unit direction a player looks along, from vanilla's yaw and pitch in
+/// degrees (`Entity.getLookAngle`): yaw 0 faces south (`+z`), 90 west (`-x`);
+/// a positive pitch looks down.
+#[must_use]
+pub fn look_vector(yaw: f32, pitch: f32) -> [f64; 3] {
+    let yaw = f64::from(yaw).to_radians();
+    let pitch = f64::from(pitch).to_radians();
+    let (sin_yaw, cos_yaw) = yaw.sin_cos();
+    let (sin_pitch, cos_pitch) = pitch.sin_cos();
+    [-sin_yaw * cos_pitch, -sin_pitch, cos_yaw * cos_pitch]
+}
+
+/// The far end of a ray from `eye` along `direction`, `reach` blocks long.
+#[must_use]
+pub fn clip_end(eye: [f64; 3], direction: [f64; 3], reach: f64) -> [f64; 3] {
+    [
+        eye[0] + direction[0] * reach,
+        eye[1] + direction[1] * reach,
+        eye[2] + direction[2] * reach,
+    ]
+}
+
+/// A template's saved payload: the name a player typed and the cells it holds.
+/// Upstream keeps the name in the stack's `TEMPLATE_NAME` component and the
+/// cells in overworld saved data keyed by the stack's UUID; this port keeps
+/// every plan on its stack, so both travel on the template item.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TemplatePayload {
+    /// The name the template was saved under.
+    pub name: String,
+    /// The saved cells, in the order the gadget planned them.
+    pub cells: Vec<[i32; 3]>,
+}
+
+impl TemplatePayload {
+    /// How many cells the payload holds.
+    #[must_use]
+    pub fn cell_count(&self) -> usize {
+        self.cells.len()
+    }
+}
+
+/// What slot 1 (the storage slot) holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TemplateStorage {
+    /// `minecraft:paper`: a save turns it into a template item.
+    Paper,
+    /// This mod's template item.
+    Template,
+    /// This mod's redprint item.
+    Redprint,
+    /// Anything else (the slot rule refuses it, but a direct write can land it).
+    Other,
+}
+
+/// What slot 0 (the gadget slot) holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TemplateGadget {
+    /// The Copy/Paste gadget (`copy_plan`).
+    Copy,
+    /// The Cut/Paste gadget (`cut_plan`).
+    Cut,
+    /// Nothing usable.
+    None,
+}
+
+/// A `/buildinggadgets2 template …` command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TemplateCommand {
+    /// Save the gadget's plan onto slot 1 under a name.
+    Save(String),
+    /// Load the template in slot 1 into the gadget's plan.
+    Load(String),
+    /// Report the template in slot 1.
+    List,
+}
+
+/// What the manager does for one command, decided purely from the two slots.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TemplateOutcome {
+    /// Write the payload onto slot 1; `replace_with_template` means paper is
+    /// turned into a template item first (upstream's save path), and
+    /// `register_redprint` means the name joins the world store (a redprint).
+    Store {
+        /// The name and cells to write.
+        payload: TemplatePayload,
+        /// Whether slot 1's paper becomes a template item.
+        replace_with_template: bool,
+        /// Whether the payload's name is registered in the world store.
+        register_redprint: bool,
+    },
+    /// Write the payload's cells into slot 0's gadget plan.
+    Load {
+        /// The template being loaded.
+        payload: TemplatePayload,
+    },
+    /// Report what slot 1 holds (`None`: nothing readable).
+    List(Option<TemplatePayload>),
+    /// Refuse, answering this action-bar line.
+    Refuse(String),
+}
+
+/// The save/load/list rule, from upstream's `PacketUpdateTemplateManager` and
+/// its redprint restrictions: a save needs a plan in slot 0 and paper, a
+/// template or a redprint in slot 1; a load needs a named template in slot 1
+/// and a Copy or Cut Paste gadget in slot 0, a redprint loading only onto Cut
+/// Paste and Cut Paste loading only from a redprint. A redprint's payload is
+/// the world store's (`BG2Data` upstream): a save registers its name (refusing
+/// one already used) and a load resolves it there.
+#[must_use]
+pub fn template_step(
+    command: &TemplateCommand,
+    gadget: TemplateGadget,
+    gadget_plan: Option<&[[i32; 3]]>,
+    storage: TemplateStorage,
+    storage_payload: Option<&TemplatePayload>,
+    store: &RedprintStore,
+) -> TemplateOutcome {
+    match command {
+        TemplateCommand::Save(name) => {
+            if storage == TemplateStorage::Other {
+                return TemplateOutcome::Refuse(
+                    "Template Manager: slot 1 takes paper, a template or a redprint".to_owned(),
+                );
+            }
+            let Some(plan) = gadget_plan.filter(|plan| !plan.is_empty()) else {
+                return TemplateOutcome::Refuse(
+                    "Template Manager: the gadget in slot 0 has no plan to save".to_owned(),
+                );
+            };
+            // Upstream's copyData: a redprint's name joins the world store and a
+            // duplicate is refused (buildinggadgets2.messages.namealreadyexists).
+            if storage == TemplateStorage::Redprint && store.contains(name) {
+                return TemplateOutcome::Refuse(NAME_ALREADY_EXISTS.to_owned());
+            }
+            TemplateOutcome::Store {
+                payload: TemplatePayload {
+                    name: name.clone(),
+                    cells: plan.to_vec(),
+                },
+                replace_with_template: storage == TemplateStorage::Paper,
+                register_redprint: storage == TemplateStorage::Redprint,
+            }
+        }
+        TemplateCommand::Load(name) => {
+            if !matches!(
+                storage,
+                TemplateStorage::Template | TemplateStorage::Redprint
+            ) {
+                return TemplateOutcome::Refuse(
+                    "Template Manager: slot 1 holds no template".to_owned(),
+                );
+            }
+            match gadget {
+                TemplateGadget::None => {
+                    return TemplateOutcome::Refuse(
+                        "Template Manager: slot 0 takes a Copy or Cut Paste gadget".to_owned(),
+                    );
+                }
+                TemplateGadget::Copy if storage == TemplateStorage::Redprint => {
+                    return TemplateOutcome::Refuse(
+                        "Template Manager: a redprint loads only onto a Cut Paste gadget"
+                            .to_owned(),
+                    );
+                }
+                TemplateGadget::Cut if storage != TemplateStorage::Redprint => {
+                    return TemplateOutcome::Refuse(
+                        "Template Manager: a Cut Paste gadget loads only from a redprint"
+                            .to_owned(),
+                    );
+                }
+                TemplateGadget::Copy | TemplateGadget::Cut => {}
+            }
+            // A redprint's cells live in the world store (upstream reads them by
+            // the stack's UUID); the stack's own copy is display only. Every
+            // other storage reads the stack it is.
+            let payload = if storage == TemplateStorage::Redprint {
+                match store.get(name) {
+                    Some(payload) => payload,
+                    None => {
+                        return TemplateOutcome::Refuse(format!(
+                            "Template Manager: no redprint named {name} in the world"
+                        ));
+                    }
+                }
+            } else {
+                let Some(payload) = storage_payload else {
+                    return TemplateOutcome::Refuse(
+                        "Template Manager: the template in slot 1 is empty".to_owned(),
+                    );
+                };
+                if &payload.name != name {
+                    return TemplateOutcome::Refuse(format!(
+                        "Template Manager: no template named {name} in slot 1"
+                    ));
+                }
+                payload
+            };
+            TemplateOutcome::Load {
+                payload: payload.clone(),
+            }
+        }
+        TemplateCommand::List => TemplateOutcome::List(storage_payload.cloned()),
+    }
+}
+
+/// The action-bar reply after a save.
+#[must_use]
+pub fn template_saved_reply(payload: &TemplatePayload) -> String {
+    format!(
+        "Template saved: {} ({})",
+        payload.name,
+        cell_count_label(payload.cell_count())
+    )
+}
+
+/// The action-bar reply after a load.
+#[must_use]
+pub fn template_loaded_reply(payload: &TemplatePayload) -> String {
+    format!(
+        "Template loaded: {} ({})",
+        payload.name,
+        cell_count_label(payload.cell_count())
+    )
+}
+
+/// The action-bar reply to `template list`.
+#[must_use]
+pub fn template_list_reply(payload: Option<&TemplatePayload>) -> String {
+    match payload {
+        Some(payload) => format!(
+            "Template: {} ({})",
+            payload.name,
+            cell_count_label(payload.cell_count())
+        ),
+        None => "Template Manager: no template in slot 1".to_owned(),
+    }
+}
+
+/// `3 cells` / `1 cell`, as the plan replies write it.
+fn cell_count_label(count: usize) -> String {
+    if count == 1 {
+        "1 cell".to_owned()
+    } else {
+        format!("{count} cells")
+    }
+}
+
+/// A template name: one word, 1 to 32 characters of ASCII letters, digits,
+/// `_`, `-` or `.` (upstream's GUI text field is free text; the command's
+/// `word` argument and this rule are its stand-in).
+#[must_use]
+pub fn valid_template_name(name: &str) -> bool {
+    (1..=32).contains(&name.len())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+// --- The redprint world store (the machines slice, 0.2.15) ---
+
+/// `buildinggadgets2.messages.namealreadyexists`, verbatim: a redprint save
+/// whose name the world store already holds.
+pub const NAME_ALREADY_EXISTS: &str =
+    "This name is already in use, either delete it with commands or give a new name.";
+
+/// The world's named redprints: upstream's `BG2Data.redprintLookup` (a BiMap of
+/// name to stack UUID) folded with the cell lists it keys by that UUID. Every
+/// plan in this port lives on its own stack, so the store maps a redprint's
+/// name to the payload it resolves, and a redprint load goes through it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RedprintStore {
+    entries: std::collections::BTreeMap<String, TemplatePayload>,
+}
+
+impl RedprintStore {
+    /// How many redprints the world holds.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether the world holds no redprint.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Whether `name` is registered.
+    #[must_use]
+    pub fn contains(&self, name: &str) -> bool {
+        self.entries.contains_key(name)
+    }
+
+    /// The payload registered under `name`.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&TemplatePayload> {
+        self.entries.get(name)
+    }
+
+    /// `BG2Data.addToRedprints`: registers `payload` under its name, refusing a
+    /// name already used (upstream also refuses an already-registered UUID; a
+    /// stack here carries no UUID of its own). True when it was registered.
+    pub fn register(&mut self, payload: TemplatePayload) -> bool {
+        if self.entries.contains_key(&payload.name) {
+            return false;
+        }
+        self.entries.insert(payload.name.clone(), payload);
+        true
+    }
+
+    /// `BG2Data.removeFromRedprints`: drops the name and its cell list, giving
+    /// the payload back.
+    pub fn remove(&mut self, name: &str) -> Option<TemplatePayload> {
+        self.entries.remove(name)
+    }
+
+    /// Every registered name, sorted (upstream's BiMap has no defined order).
+    #[must_use]
+    pub fn names(&self) -> Vec<String> {
+        self.entries.keys().cloned().collect()
+    }
+
+    /// The entries in name order.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &TemplatePayload)> {
+        self.entries
+            .iter()
+            .map(|(name, payload)| (name.as_str(), payload))
+    }
+}
+
+/// A `/buildinggadgets2 redprint …` command (upstream's `RedprintCommand`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RedprintCommand {
+    /// `redprint list`: every registered name.
+    List,
+    /// `redprint remove <name>`.
+    Remove(String),
+    /// `redprint give <name>`: a redprint item carrying the stored payload.
+    Give(String),
+}
+
+/// What one redprint command did, decided purely from the store.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RedprintOutcome {
+    /// The registered names, sorted.
+    List(Vec<String>),
+    /// The removed entry.
+    Removed(TemplatePayload),
+    /// The entry a redprint stack is given.
+    Give(TemplatePayload),
+    /// `remove` found no such name.
+    RemoveFailed(String),
+    /// `give` found no such name.
+    GiveFailed(String),
+}
+
+/// Upstream's `redprint list|remove|give`: list the names, drop one, or take
+/// one out of the store to carry.
+#[must_use]
+pub fn redprint_step(command: &RedprintCommand, store: &mut RedprintStore) -> RedprintOutcome {
+    match command {
+        RedprintCommand::List => RedprintOutcome::List(store.names()),
+        RedprintCommand::Remove(name) => match store.remove(name) {
+            Some(payload) => RedprintOutcome::Removed(payload),
+            None => RedprintOutcome::RemoveFailed(name.clone()),
+        },
+        RedprintCommand::Give(name) => match store.get(name).cloned() {
+            Some(payload) => RedprintOutcome::Give(payload),
+            None => RedprintOutcome::GiveFailed(name.clone()),
+        },
+    }
+}
+
+/// The action-bar reply to `redprint list`.
+#[must_use]
+pub fn redprint_list_reply(names: &[String]) -> String {
+    if names.is_empty() {
+        "Redprints: none".to_owned()
+    } else {
+        format!("Redprints: {}", names.join(", "))
+    }
+}
+
+/// `buildinggadgets2.messages.redprintremovesuccess`.
+#[must_use]
+pub fn redprint_removed_reply(name: &str) -> String {
+    format!("Successfully deleted redprint: {name}")
+}
+
+/// `buildinggadgets2.messages.redprintremovefail`.
+#[must_use]
+pub fn redprint_remove_failed_reply(name: &str) -> String {
+    format!("Failed to delete redprint: {name}")
+}
+
+/// The reply after a redprint is given. Upstream plays a sound only; the
+/// command stand-in names what was given.
+#[must_use]
+pub fn redprint_given_reply(payload: &TemplatePayload) -> String {
+    format!(
+        "Redprint given: {} ({})",
+        payload.name,
+        cell_count_label(payload.cell_count())
+    )
+}
+
+/// `buildinggadgets2.messages.redprintgivefail`: the name and the target.
+#[must_use]
+pub fn redprint_give_failed_reply(name: &str, target: &str) -> String {
+    format!("Failed to give redprint {name} to {target}")
 }
 
 #[cfg(test)]
@@ -1146,6 +1993,20 @@ mod tests {
             block: [0, 100, 4],
             y: 100.0,
             eye_y: 101.62,
+        }
+    }
+
+    /// A full buffer for a survival player: what the e2e charges the gadget to before a phase.
+    fn full_energy() -> EnergyView {
+        EnergyView::new(MAX_ENERGY, false)
+    }
+
+    /// A held attempt with a full buffer, for the tests that only care about the count.
+    fn held(allowed: usize, planned: usize) -> Attempt {
+        Attempt::Held {
+            allowed,
+            planned,
+            energy: full_energy(),
         }
     }
 
@@ -1519,6 +2380,23 @@ mod tests {
             parse_command("buildinggadgets2 placeontop"),
             Some(GadgetCommand::Status)
         );
+        assert_eq!(
+            parse_command("buildinggadgets2 energy 250"),
+            Some(GadgetCommand::SetEnergy(250))
+        );
+        assert_eq!(
+            parse_command("buildinggadgets2 energy 600000"),
+            Some(GadgetCommand::SetEnergy(600_000)),
+            "the parser keeps the request; the glue clamps it to the held gadget's capacity"
+        );
+        assert_eq!(
+            parse_command("buildinggadgets2 energy"),
+            Some(GadgetCommand::Status)
+        );
+        assert_eq!(
+            parse_command("buildinggadgets2 energy many"),
+            Some(GadgetCommand::Invalid)
+        );
     }
 
     #[test]
@@ -1533,16 +2411,26 @@ mod tests {
     #[test]
     fn replies_name_the_mode_range_and_selection() {
         assert_eq!(
-            status_reply(Mode::Stairs, 5, Some("minecraft:stone"), false),
+            status_reply(
+                Mode::Stairs,
+                5,
+                Some("minecraft:stone"),
+                false,
+                Some(full_energy())
+            ),
             "Building Gadget: mode stairs, range 5, block minecraft:stone, place-on-top off, \
-             placement held (blocked: no-cancellable-placement)"
+             energy 500000/500000, placement held (blocked: no-cancellable-placement)"
         );
         assert_eq!(
-            status_reply(Mode::BuildToMe, 1, None, true),
+            status_reply(Mode::BuildToMe, 1, None, true, None),
             "Building Gadget: mode build_to_me, range 1, block none, place-on-top on, \
              placement held (blocked: no-cancellable-placement)"
         );
         assert_eq!(set_range_reply(5), "Building Gadget range set to 5");
+        assert_eq!(
+            set_energy_reply("Building Gadget", EnergyView::new(250, false)),
+            "Building Gadget energy set to 250/500000"
+        );
         assert_eq!(
             set_mode_reply(Mode::VerticalWall),
             "Building Gadget mode set to vertical_wall"
@@ -1640,8 +2528,11 @@ mod tests {
             &mut world,
             Mode::VerticalWall,
             &request(south(), north(), false, 5),
+            full_energy(),
         ) {
-            Attempt::Held { allowed } => assert_eq!(allowed, 24, "25 cells minus the clicked one"),
+            Attempt::Held { allowed, .. } => {
+                assert_eq!(allowed, 24, "25 cells minus the clicked one");
+            }
             Attempt::Cells(cells) => panic!(
                 "the gadget wrote {} cells through a raw write while placement is held \
                  (blocked: {NO_CANCELLABLE_PLACEMENT})",
@@ -1654,17 +2545,201 @@ mod tests {
     #[test]
     fn a_held_click_says_it_placed_and_spent_nothing() {
         assert_eq!(
-            held_reply(3),
+            held_reply(3, 3, full_energy()),
             "Building Gadget: held (blocked: no-cancellable-placement) - 3 cells would be \
-             allowed, 0 placed, 0 spent"
+             allowed, 0 placed, 0 spent, energy 500000/500000"
         );
         assert_eq!(
-            held_reply(1),
+            held_reply(1, 1, full_energy()),
             "Building Gadget: held (blocked: no-cancellable-placement) - 1 cell would be \
-             allowed, 0 placed, 0 spent"
+             allowed, 0 placed, 0 spent, energy 500000/500000"
         );
         assert_eq!(placement_hold(), Some(NO_CANCELLABLE_PLACEMENT));
         assert_eq!(NO_CANCELLABLE_PLACEMENT, "no-cancellable-placement");
+    }
+
+    /// Upstream's `Config.powerConfig`: 50 FE per cell, capped by the buffer and the plan.
+    #[test]
+    fn the_buffer_pays_fifty_fe_per_cell() {
+        let view = |stored| EnergyView::new(stored, false);
+        assert_eq!(view(0).affordable(8), 0);
+        assert_eq!(view(49).affordable(8), 0);
+        assert_eq!(view(50).affordable(8), 1);
+        assert_eq!(view(100).affordable(8), 2);
+        assert_eq!(view(250).affordable(8), 5);
+        assert_eq!(view(MAX_ENERGY).affordable(8), 8);
+        // Never above the plan.
+        assert_eq!(view(MAX_ENERGY).affordable(3), 3);
+    }
+
+    /// Creative is free, as it is for items (`BaseGadget` skips the energy check).
+    #[test]
+    fn a_creative_player_pays_no_energy() {
+        assert_eq!(EnergyView::new(0, true).affordable(8), 8);
+        assert!(!EnergyView::new(0, true).short(8));
+    }
+
+    /// A buffer that cannot pay for the plan is named, and its amount is always shown.
+    #[test]
+    fn a_short_buffer_is_named_in_the_reply() {
+        let empty = EnergyView::new(0, false);
+        assert!(empty.short(8));
+        let reply = held_reply(0, 8, empty);
+        assert!(reply.contains(NOT_ENOUGH_ENERGY), "reply {reply}");
+        assert!(reply.ends_with("energy 0/500000"), "reply {reply}");
+        assert_eq!(
+            held_reply(8, 8, full_energy()),
+            "Building Gadget: held (blocked: no-cancellable-placement) - 8 cells would be allowed, 0 placed, 0 spent, energy 500000/500000"
+        );
+        assert!(!held_reply(8, 8, full_energy()).contains(NOT_ENOUGH_ENERGY));
+    }
+
+    /// Paying is the cost of the cells, and the buffer never goes below zero.
+    #[test]
+    fn spending_is_the_cost_of_the_cells_and_saturates() {
+        assert_eq!(energy_cost(0), 0);
+        assert_eq!(energy_cost(3), 150);
+        assert_eq!(EnergyView::new(500, false).after(3), 350);
+        assert_eq!(EnergyView::new(100, false).after(3), 0);
+    }
+
+    /// `receiveEnergy` never overfills: the buffer clamps at the capacity.
+    #[test]
+    fn the_buffer_clamps_to_its_capacity() {
+        assert_eq!(clamp_energy(600_000), MAX_ENERGY);
+        assert_eq!(clamp_energy(250), 250);
+        assert_eq!(EnergyView::new(600_000, false).stored, MAX_ENERGY);
+    }
+
+    /// The buffer a gadget id resolves to, as (capacity, FE per cell).
+    fn buffer_of(id: &str) -> (u32, u32) {
+        let spec = gadget_energy(id).expect("a gadget has an FE buffer");
+        (spec.capacity, spec.per_cell)
+    }
+
+    /// `spec`'s buffer holding `stored` FE for a survival player.
+    fn buffer(spec: EnergySpec, stored: u32) -> EnergyView {
+        EnergyView::for_spec(spec, stored, false)
+    }
+
+    /// The cell count a gadget reply names (`planned 3 cells`, `cut 2 cells`).
+    fn cells_named(reply: &str) -> u32 {
+        reply
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .windows(2)
+            .find(|pair| pair[1].starts_with("cell"))
+            .and_then(|pair| pair[0].parse().ok())
+            .expect("a gadget reply names its cell count")
+    }
+
+    /// Every gadget registers its own buffer from `Config.powerConfig`: the five capacities
+    /// and per-cell costs, and nothing for an item that is not one of them.
+    #[test]
+    fn every_gadget_has_its_own_buffer() {
+        assert_eq!(buffer_of(GADGET), (500_000, 50));
+        assert_eq!(buffer_of(EXCHANGE_GADGET), (500_000, 100));
+        assert_eq!(buffer_of(CUT_GADGET), (5_000_000, 50));
+        assert_eq!(buffer_of(COPY_GADGET), (1_000_000, 50));
+        assert_eq!(buffer_of(DESTROY_GADGET), (2_000_000, 50));
+        assert_eq!(gadget_energy("minecraft:stick"), None);
+        let name = gadget_name(EXCHANGE_GADGET);
+        assert_eq!(name, Some("Exchanging Gadget"));
+        assert_eq!(gadget_name("minecraft:stick"), None);
+    }
+
+    /// The exchange buffer pays 100 FE per cell (the jar's exchanging `baseCost`): 0 FE pays
+    /// for none, 200 for two of three, and a full buffer for all three.
+    #[test]
+    fn the_exchange_buffer_pays_a_hundred_fe_per_cell() {
+        let view = |n| buffer(EnergySpec::EXCHANGING, n);
+        assert_eq!(view(0).affordable(3), 0);
+        assert!(view(0).short(3));
+        assert_eq!(view(199).affordable(3), 1);
+        assert_eq!(view(200).affordable(3), 2);
+        assert!(view(200).short(3));
+        assert_eq!(view(500_000).affordable(3), 3);
+        assert!(!view(500_000).short(3));
+        assert_eq!(view(200).after(2), 0);
+    }
+
+    /// The Cut/Paste buffer pays 50 FE per cell: 100 FE pays for two of three.
+    #[test]
+    fn the_cut_buffer_pays_fifty_fe_per_cell() {
+        let view = buffer(EnergySpec::CUT_PASTE, 100);
+        assert_eq!(view.affordable(3), 2);
+        assert!(view.short(3));
+        assert_eq!(view.capacity, 5_000_000);
+    }
+
+    /// A stack's buffer clamps to its own gadget's capacity, not always the building one.
+    #[test]
+    fn a_buffer_clamps_to_its_gadgets_capacity() {
+        let building = EnergySpec::BUILDING;
+        let cut = EnergySpec::CUT_PASTE;
+        let copy = EnergySpec::COPY_PASTE;
+        let destroy = EnergySpec::DESTRUCTION;
+        let exchange = EnergySpec::EXCHANGING;
+        assert_eq!(buffer(building, 600_000).stored, 500_000);
+        assert_eq!(buffer(cut, 6_000_000).stored, 5_000_000);
+        assert_eq!(buffer(copy, 1_500_000).stored, 1_000_000);
+        assert_eq!(buffer(destroy, 3_000_000).stored, 2_000_000);
+        assert_eq!(buffer(exchange, 250).stored, 250);
+    }
+
+    /// Creative plans every cell from an empty buffer on every gadget.
+    #[test]
+    fn a_creative_player_plans_every_cell_from_an_empty_buffer() {
+        for spec in [
+            EnergySpec::BUILDING,
+            EnergySpec::EXCHANGING,
+            EnergySpec::CUT_PASTE,
+            EnergySpec::COPY_PASTE,
+            EnergySpec::DESTRUCTION,
+        ] {
+            let view = EnergyView::for_spec(spec, 0, true);
+            assert_eq!(view.affordable(3), 3, "{spec:?}");
+            assert!(!view.short(3), "{spec:?}");
+        }
+    }
+
+    /// A plan the buffer cannot pay for is capped and named in each gadget's reply.
+    #[test]
+    fn the_other_gadgets_replies_name_the_shortfall() {
+        let ex = EnergySpec::EXCHANGING;
+        let cut = EnergySpec::CUT_PASTE;
+        let cap = EnergyCap::new(3, buffer(ex, 0));
+        let exchange = exchange_reply(cap);
+        assert_eq!(cells_named(&exchange), 0);
+        assert!(exchange.contains(NOT_ENOUGH_ENERGY));
+        let cap = EnergyCap::new(3, buffer(ex, 500_000));
+        let paid = exchange_reply(cap);
+        assert_eq!(cells_named(&paid), 3);
+        assert!(!paid.contains(NOT_ENOUGH_ENERGY));
+        let cap = EnergyCap::new(3, buffer(cut, 100));
+        let line = cut_reply(cap);
+        assert_eq!(cells_named(&line), 2);
+        assert!(line.contains(NOT_ENOUGH_ENERGY));
+        let destroy = EnergySpec::DESTRUCTION;
+        let cap = EnergyCap::new(3, buffer(destroy, 0));
+        let line = destroy_reply(cap);
+        assert_eq!(cells_named(&line), 0);
+        assert!(line.contains(NOT_ENOUGH_ENERGY));
+    }
+
+    /// The energy command's reply names the gadget it changed and that gadget's capacity.
+    #[test]
+    fn the_energy_command_reply_names_the_gadget() {
+        let cut = buffer(EnergySpec::CUT_PASTE, 250);
+        assert_eq!(
+            set_energy_reply("Cut Paste Gadget", cut),
+            "Cut Paste Gadget energy set to 250/5000000"
+        );
+        let exchange = buffer(EnergySpec::EXCHANGING, 500_000);
+        assert_eq!(
+            set_energy_reply("Exchanging Gadget", exchange),
+            "Exchanging Gadget energy set to 500000/500000"
+        );
     }
 
     /// A held mode still counts what it would have built, so the gate stays observable.
@@ -1676,13 +2751,56 @@ mod tests {
                 world,
                 Mode::HorizontalRow,
                 &request([0, 0, 1], [0, 0, 1], false, range),
+                full_energy(),
             )
         };
-        assert_eq!(row(&mut world, 1), Attempt::Held { allowed: 1 });
-        assert_eq!(row(&mut world, 3), Attempt::Held { allowed: 3 });
+        assert_eq!(row(&mut world, 1), held(1, 1));
+        assert_eq!(row(&mut world, 3), held(3, 3));
         // The clicked block itself is solid, so it is not one of the cells.
         world.block(clicked());
-        assert_eq!(row(&mut world, 3), Attempt::Held { allowed: 2 });
+        assert_eq!(row(&mut world, 3), held(2, 2));
+    }
+
+    /// The buffer caps a held click's count: the plan is reported whole, the cells the FE pays
+    /// for are what would be allowed, and an empty buffer allows none.
+    #[test]
+    fn a_held_click_is_capped_by_the_buffer() {
+        let mut world = TestWorld::new();
+        world.block(clicked());
+        let click = |world: &mut TestWorld, stored| {
+            build(
+                world,
+                Mode::VerticalWall,
+                &request(south(), north(), false, 5),
+                EnergyView::new(stored, false),
+            )
+        };
+        assert_eq!(
+            click(&mut world, 100),
+            Attempt::Held {
+                allowed: 2,
+                planned: 24,
+                energy: EnergyView::new(100, false),
+            }
+        );
+        assert_eq!(
+            click(&mut world, 0),
+            Attempt::Held {
+                allowed: 0,
+                planned: 24,
+                energy: EnergyView::new(0, false),
+            }
+        );
+        // Creative pays no energy, so the whole plan is allowed from an empty buffer.
+        match build(
+            &mut world,
+            Mode::VerticalWall,
+            &request(south(), north(), false, 5),
+            EnergyView::new(0, true),
+        ) {
+            Attempt::Held { allowed, .. } => assert_eq!(allowed, 24),
+            Attempt::Cells(cells) => panic!("held, not written: {} cells", cells.len()),
+        }
     }
 
     /// The review finding: a row may not be placed across a dedicated server's spawn-protection
@@ -1964,10 +3082,10 @@ mod tests {
     fn the_status_reply_names_the_stored_state_string() {
         let door = "minecraft:oak_door[facing=east,half=lower,hinge=right,open=false,powered=true]";
         assert_eq!(
-            status_reply(Mode::Grid, 5, Some(door), false),
+            status_reply(Mode::Grid, 5, Some(door), false, Some(full_energy())),
             format!(
                 "Building Gadget: mode grid, range 5, block {door}, place-on-top off, \
-                 placement held (blocked: no-cancellable-placement)"
+                 energy 500000/500000, placement held (blocked: no-cancellable-placement)"
             )
         );
     }
@@ -2132,17 +3250,19 @@ mod tests {
 
     #[test]
     fn destroy_reply_and_status_name_the_planned_count() {
+        let full = buffer(EnergySpec::DESTRUCTION, 2_000_000);
         assert_eq!(
-            destroy_reply(3),
+            destroy_reply(EnergyCap::new(3, full)),
             "Destruction Gadget: planned 3 cells, 0 removed (blocked: no-cancellable-placement)"
         );
         assert_eq!(
-            destroy_status_reply(5, Some(3)),
-            "Destruction Gadget: range 5, planned 3 cells, 0 removed (blocked: no-cancellable-placement)"
+            destroy_status_reply(5, Some(3), full),
+            "Destruction Gadget: range 5, planned 3 cells, 0 removed, energy 2000000/2000000 (blocked: no-cancellable-placement)"
         );
+        let empty = buffer(EnergySpec::DESTRUCTION, 0);
         assert_eq!(
-            destroy_status_reply(5, None),
-            "Destruction Gadget: range 5, planned 0 cells, 0 removed (blocked: no-cancellable-placement)"
+            destroy_status_reply(5, None, empty),
+            "Destruction Gadget: range 5, planned 0 cells, 0 removed, energy 0/2000000 (blocked: no-cancellable-placement)"
         );
     }
 
@@ -2205,25 +3325,28 @@ mod tests {
 
     #[test]
     fn exchange_reply_names_the_planned_count_and_the_hold() {
+        let full = buffer(EnergySpec::EXCHANGING, 500_000);
         assert_eq!(
-            exchange_reply(3),
+            exchange_reply(EnergyCap::new(3, full)),
             "Exchanging Gadget: planned 3 cells, 0 placed, 0 removed (blocked: no-cancellable-placement)"
         );
         assert_eq!(
-            exchange_reply(1),
+            exchange_reply(EnergyCap::new(1, full)),
             "Exchanging Gadget: planned 1 cell, 0 placed, 0 removed (blocked: no-cancellable-placement)"
         );
     }
 
     #[test]
-    fn exchange_status_reply_names_the_range_and_the_plan() {
+    fn exchange_status_reply_names_the_range_the_plan_and_the_buffer() {
+        let full = buffer(EnergySpec::EXCHANGING, 500_000);
         assert_eq!(
-            exchange_status_reply(5, Some(3)),
-            "Exchanging Gadget: range 5, planned 3 cells, 0 placed, 0 removed (blocked: no-cancellable-placement)"
+            exchange_status_reply(5, Some(3), full),
+            "Exchanging Gadget: range 5, planned 3 cells, 0 placed, 0 removed, energy 500000/500000 (blocked: no-cancellable-placement)"
         );
+        let empty = buffer(EnergySpec::EXCHANGING, 0);
         assert_eq!(
-            exchange_status_reply(5, None),
-            "Exchanging Gadget: range 5, planned 0 cells, 0 placed, 0 removed (blocked: no-cancellable-placement)"
+            exchange_status_reply(5, None, empty),
+            "Exchanging Gadget: range 5, planned 0 cells, 0 placed, 0 removed, energy 0/500000 (blocked: no-cancellable-placement)"
         );
     }
 
@@ -2297,14 +3420,16 @@ mod tests {
     }
 
     #[test]
-    fn copy_status_reply_names_the_range_and_the_plan() {
+    fn copy_status_reply_names_the_range_the_plan_and_the_buffer() {
+        let full = buffer(EnergySpec::COPY_PASTE, 1_000_000);
         assert_eq!(
-            copy_status_reply(5, Some(3)),
-            "Copy Paste Gadget: range 5, copied 3 cells, 0 placed, 0 removed (blocked: no-cancellable-placement)"
+            copy_status_reply(5, Some(3), full),
+            "Copy Paste Gadget: range 5, copied 3 cells, 0 placed, 0 removed, energy 1000000/1000000 (blocked: no-cancellable-placement)"
         );
+        let empty = buffer(EnergySpec::COPY_PASTE, 0);
         assert_eq!(
-            copy_status_reply(5, None),
-            "Copy Paste Gadget: range 5, copied 0 cells, 0 placed, 0 removed (blocked: no-cancellable-placement)"
+            copy_status_reply(5, None, empty),
+            "Copy Paste Gadget: range 5, copied 0 cells, 0 placed, 0 removed, energy 0/1000000 (blocked: no-cancellable-placement)"
         );
     }
 
@@ -2367,25 +3492,666 @@ mod tests {
 
     #[test]
     fn cut_reply_names_the_count_and_the_hold() {
+        let full = buffer(EnergySpec::CUT_PASTE, 5_000_000);
         assert_eq!(
-            cut_reply(3),
+            cut_reply(EnergyCap::new(3, full)),
             "Cut Paste Gadget: cut 3 cells, 0 placed, 0 removed (blocked: no-cancellable-placement)"
         );
         assert_eq!(
-            cut_reply(1),
+            cut_reply(EnergyCap::new(1, full)),
             "Cut Paste Gadget: cut 1 cell, 0 placed, 0 removed (blocked: no-cancellable-placement)"
         );
     }
 
     #[test]
-    fn cut_status_reply_names_the_range_and_the_plan() {
+    fn cut_status_reply_names_the_range_the_plan_and_the_buffer() {
+        let full = buffer(EnergySpec::CUT_PASTE, 5_000_000);
         assert_eq!(
-            cut_status_reply(5, Some(3)),
-            "Cut Paste Gadget: range 5, cut 3 cells, 0 placed, 0 removed (blocked: no-cancellable-placement)"
+            cut_status_reply(5, Some(3), full),
+            "Cut Paste Gadget: range 5, cut 3 cells, 0 placed, 0 removed, energy 5000000/5000000 (blocked: no-cancellable-placement)"
+        );
+        let empty = buffer(EnergySpec::CUT_PASTE, 0);
+        assert_eq!(
+            cut_status_reply(5, None, empty),
+            "Cut Paste Gadget: range 5, cut 0 cells, 0 placed, 0 removed, energy 0/5000000 (blocked: no-cancellable-placement)"
+        );
+    }
+
+    #[test]
+    fn the_template_manager_admits_upstreams_items_per_slot() {
+        use TemplateStackKind::*;
+        // Slot 0: only the two gadgets whose stored list the manager saves or loads.
+        assert!(template_slot_accepts(TEMPLATE_GADGET_SLOT, CopyOrCutGadget));
+        for refused in [Paper, Template, Redprint, Other] {
+            assert!(
+                !template_slot_accepts(TEMPLATE_GADGET_SLOT, refused),
+                "{refused:?} must not enter the gadget slot"
+            );
+        }
+        // Slot 1: the three things a template is written to or read from.
+        for accepted in [Paper, Template, Redprint] {
+            assert!(
+                template_slot_accepts(TEMPLATE_STORAGE_SLOT, accepted),
+                "{accepted:?} must enter the storage slot"
+            );
+        }
+        for refused in [CopyOrCutGadget, Other] {
+            assert!(
+                !template_slot_accepts(TEMPLATE_STORAGE_SLOT, refused),
+                "{refused:?} must not enter the storage slot"
+            );
+        }
+        // No third slot exists.
+        assert!(!template_slot_accepts(TEMPLATE_SLOTS, Paper));
+    }
+
+    #[test]
+    fn the_template_manager_screen_lays_out_its_two_slots() {
+        assert_eq!(
+            template_screen_slots(),
+            vec![Some([132.0, 18.0]), Some([132.0, 63.0])]
+        );
+        assert_eq!(template_screen_slots().len(), TEMPLATE_SLOTS);
+    }
+
+    #[test]
+    fn a_placed_template_manager_faces_away_from_the_player() {
+        for player_facing in [[0, 0, 1], [-1, 0, 0], [0, 0, -1], [1, 0, 0]] {
+            let facing = placed_facing(player_facing);
+            assert_eq!(
+                facing,
+                [-player_facing[0], 0, -player_facing[2]],
+                "the front turns toward the player"
+            );
+            assert!(
+                facing_name(facing).is_some(),
+                "{facing:?} must be one of the block's horizontal facing values"
+            );
+        }
+        assert_eq!(
+            placed_facing([0, 0, 1]),
+            [0, 0, -1],
+            "a south-facing player"
+        );
+    }
+
+    #[test]
+    fn the_facing_property_names_the_four_horizontal_directions() {
+        assert_eq!(facing_name([0, 0, -1]), Some("north"));
+        assert_eq!(facing_name([0, 0, 1]), Some("south"));
+        assert_eq!(facing_name([1, 0, 0]), Some("east"));
+        assert_eq!(facing_name([-1, 0, 0]), Some("west"));
+        assert_eq!(facing_name([0, 1, 0]), None, "the property has no up");
+        assert_eq!(facing_name([0, 0, 0]), None);
+    }
+
+    // --- 0.2.14: the manager's template save/load through its two slots ---
+
+    fn template_payload(name: &str, cells: i32) -> TemplatePayload {
+        TemplatePayload {
+            name: name.to_owned(),
+            cells: (0..cells).map(|x| [x, 150, 0]).collect(),
+        }
+    }
+
+    #[test]
+    fn the_look_vector_follows_vanillas_yaw_and_pitch() {
+        let round = |v: [f64; 3]| v.map(|n| (n * 1000.0).round() / 1000.0);
+        assert_eq!(
+            round(look_vector(0.0, 0.0)),
+            [0.0, 0.0, 1.0],
+            "yaw 0 is south"
         );
         assert_eq!(
-            cut_status_reply(5, None),
-            "Cut Paste Gadget: range 5, cut 0 cells, 0 placed, 0 removed (blocked: no-cancellable-placement)"
+            round(look_vector(90.0, 0.0)),
+            [-1.0, 0.0, 0.0],
+            "yaw 90 is west"
         );
+        assert_eq!(
+            round(look_vector(180.0, 0.0)),
+            [0.0, 0.0, -1.0],
+            "yaw 180 is north"
+        );
+        assert_eq!(
+            round(look_vector(270.0, 0.0)),
+            [1.0, 0.0, 0.0],
+            "yaw 270 is east"
+        );
+        assert_eq!(
+            round(look_vector(0.0, 90.0)),
+            [0.0, -1.0, 0.0],
+            "a positive pitch looks down"
+        );
+        assert_eq!(
+            round(look_vector(0.0, -90.0)),
+            [0.0, 1.0, 0.0],
+            "a negative pitch looks up"
+        );
+    }
+
+    #[test]
+    fn the_clip_end_is_the_eye_plus_the_reach_along_the_look() {
+        assert_eq!(
+            clip_end([0.5, 151.62, 7.5], [0.0, 0.0, -1.0], TEMPLATE_REACH),
+            [0.5, 151.62, 2.5],
+            "a player at z=7 looking north reaches z=2.5"
+        );
+    }
+
+    #[test]
+    fn saving_paper_turns_it_into_a_template_with_the_gadgets_plan() {
+        let plan = [[0, 150, 0], [1, 150, 0], [2, 150, 0]];
+        assert_eq!(
+            template_step(
+                &TemplateCommand::Save("rig".to_owned()),
+                TemplateGadget::Copy,
+                Some(&plan),
+                TemplateStorage::Paper,
+                None,
+                &RedprintStore::default(),
+            ),
+            TemplateOutcome::Store {
+                payload: template_payload("rig", 3),
+                replace_with_template: true,
+                register_redprint: false,
+            }
+        );
+    }
+
+    #[test]
+    fn saving_over_a_template_keeps_its_item() {
+        let plan = [[0, 150, 0]];
+        let stored = template_payload("old", 2);
+        assert_eq!(
+            template_step(
+                &TemplateCommand::Save("new".to_owned()),
+                TemplateGadget::Cut,
+                Some(&plan),
+                TemplateStorage::Template,
+                Some(&stored),
+                &RedprintStore::default(),
+            ),
+            TemplateOutcome::Store {
+                payload: template_payload("new", 1),
+                replace_with_template: false,
+                register_redprint: false,
+            }
+        );
+    }
+
+    #[test]
+    fn saving_needs_a_plan_and_a_valid_slot() {
+        let command = TemplateCommand::Save("rig".to_owned());
+        assert!(matches!(
+            template_step(
+                &command,
+                TemplateGadget::Copy,
+                None,
+                TemplateStorage::Paper,
+                None,
+                &RedprintStore::default(),
+            ),
+            TemplateOutcome::Refuse(ref line) if line.contains("no plan")
+        ));
+        let empty: [[i32; 3]; 0] = [];
+        assert!(matches!(
+            template_step(
+                &command,
+                TemplateGadget::Copy,
+                Some(&empty),
+                TemplateStorage::Paper,
+                None,
+                &RedprintStore::default(),
+            ),
+            TemplateOutcome::Refuse(_)
+        ));
+        let plan = [[0, 150, 0]];
+        assert!(matches!(
+            template_step(
+                &command,
+                TemplateGadget::Copy,
+                Some(&plan),
+                TemplateStorage::Other,
+                None,
+                &RedprintStore::default(),
+            ),
+            TemplateOutcome::Refuse(ref line) if line.contains("slot 1")
+        ));
+    }
+
+    #[test]
+    fn loading_a_template_writes_its_cells_into_the_gadgets_plan() {
+        let stored = template_payload("rig", 3);
+        assert_eq!(
+            template_step(
+                &TemplateCommand::Load("rig".to_owned()),
+                TemplateGadget::Copy,
+                None,
+                TemplateStorage::Template,
+                Some(&stored),
+                &RedprintStore::default(),
+            ),
+            TemplateOutcome::Load {
+                payload: template_payload("rig", 3)
+            }
+        );
+    }
+
+    #[test]
+    fn loading_checks_the_name_the_payload_and_the_gadget() {
+        let stored = template_payload("rig", 3);
+        let load = |name: &str| TemplateCommand::Load(name.to_owned());
+        assert!(matches!(
+            template_step(
+                &load("other"),
+                TemplateGadget::Copy,
+                None,
+                TemplateStorage::Template,
+                Some(&stored),
+                &RedprintStore::default(),
+            ),
+            TemplateOutcome::Refuse(ref line) if line.contains("no template named other")
+        ));
+        assert!(matches!(
+            template_step(
+                &load("rig"),
+                TemplateGadget::Copy,
+                None,
+                TemplateStorage::Paper,
+                None,
+                &RedprintStore::default(),
+            ),
+            TemplateOutcome::Refuse(_)
+        ));
+        assert!(matches!(
+            template_step(
+                &load("rig"),
+                TemplateGadget::Copy,
+                None,
+                TemplateStorage::Template,
+                None,
+                &RedprintStore::default(),
+            ),
+            TemplateOutcome::Refuse(ref line) if line.contains("empty")
+        ));
+        assert!(matches!(
+            template_step(
+                &load("rig"),
+                TemplateGadget::None,
+                None,
+                TemplateStorage::Template,
+                Some(&stored),
+                &RedprintStore::default(),
+            ),
+            TemplateOutcome::Refuse(ref line) if line.contains("slot 0")
+        ));
+    }
+
+    #[test]
+    fn a_redprint_loads_only_onto_cut_paste_and_cut_paste_only_from_a_redprint() {
+        let stored = template_payload("rig", 3);
+        let mut world = RedprintStore::default();
+        world.register(stored.clone());
+        let load = TemplateCommand::Load("rig".to_owned());
+        assert!(matches!(
+            template_step(
+                &load,
+                TemplateGadget::Copy,
+                None,
+                TemplateStorage::Redprint,
+                Some(&stored),
+                &world
+            ),
+            TemplateOutcome::Refuse(ref line) if line.contains("redprint")
+        ));
+        assert_eq!(
+            template_step(
+                &load,
+                TemplateGadget::Cut,
+                None,
+                TemplateStorage::Redprint,
+                Some(&stored),
+                &world
+            ),
+            TemplateOutcome::Load {
+                payload: template_payload("rig", 3)
+            }
+        );
+        assert!(matches!(
+            template_step(
+                &load,
+                TemplateGadget::Cut,
+                None,
+                TemplateStorage::Template,
+                Some(&stored),
+                &world
+            ),
+            TemplateOutcome::Refuse(ref line) if line.contains("Cut Paste")
+        ));
+    }
+
+    #[test]
+    fn listing_names_what_slot_1_holds() {
+        let stored = template_payload("rig", 3);
+        assert_eq!(
+            template_step(
+                &TemplateCommand::List,
+                TemplateGadget::None,
+                None,
+                TemplateStorage::Template,
+                Some(&stored),
+                &RedprintStore::default(),
+            ),
+            TemplateOutcome::List(Some(template_payload("rig", 3)))
+        );
+        assert_eq!(
+            template_step(
+                &TemplateCommand::List,
+                TemplateGadget::None,
+                None,
+                TemplateStorage::Paper,
+                None,
+                &RedprintStore::default(),
+            ),
+            TemplateOutcome::List(None)
+        );
+    }
+
+    #[test]
+    fn the_template_command_grammar() {
+        assert_eq!(
+            parse_command("buildinggadgets2 template save rig"),
+            Some(GadgetCommand::Template(TemplateCommand::Save(
+                "rig".to_owned()
+            )))
+        );
+        assert_eq!(
+            parse_command("/buildinggadgets2 template load rig"),
+            Some(GadgetCommand::Template(TemplateCommand::Load(
+                "rig".to_owned()
+            )))
+        );
+        assert_eq!(
+            parse_command("buildinggadgets2 template list"),
+            Some(GadgetCommand::Template(TemplateCommand::List))
+        );
+        for malformed in [
+            "buildinggadgets2 template",
+            "buildinggadgets2 template save",
+            "buildinggadgets2 template list rig",
+            "buildinggadgets2 template frobnicate rig",
+            "buildinggadgets2 template save two words",
+            "buildinggadgets2 template save bad/name",
+        ] {
+            assert_eq!(
+                parse_command(malformed),
+                Some(GadgetCommand::Invalid),
+                "{malformed}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_template_replies_name_the_payload() {
+        let stored = template_payload("rig", 3);
+        assert_eq!(
+            template_saved_reply(&stored),
+            "Template saved: rig (3 cells)"
+        );
+        assert_eq!(
+            template_loaded_reply(&stored),
+            "Template loaded: rig (3 cells)"
+        );
+        assert_eq!(
+            template_list_reply(Some(&stored)),
+            "Template: rig (3 cells)"
+        );
+        assert_eq!(
+            template_list_reply(None),
+            "Template Manager: no template in slot 1"
+        );
+        // One cell reads as a singular, as the plan replies do.
+        let one = template_payload("rig", 1);
+        assert_eq!(template_saved_reply(&one), "Template saved: rig (1 cell)");
+        assert_eq!(template_loaded_reply(&one), "Template loaded: rig (1 cell)");
+        assert_eq!(template_list_reply(Some(&one)), "Template: rig (1 cell)");
+    }
+
+    // --- 0.2.15: the redprint world store ---
+
+    #[test]
+    fn the_redprint_store_registers_unique_names() {
+        let mut store = RedprintStore::default();
+        assert!(store.is_empty());
+        assert!(store.register(template_payload("rig", 3)));
+        assert_eq!(store.len(), 1);
+        assert!(store.contains("rig"));
+        assert_eq!(store.get("rig"), Some(&template_payload("rig", 3)));
+        // Upstream's addToRedprints refuses a name it already holds.
+        assert!(!store.register(template_payload("rig", 1)));
+        assert_eq!(
+            store.get("rig"),
+            Some(&template_payload("rig", 3)),
+            "the first payload is kept"
+        );
+        assert!(store.register(template_payload("other", 1)));
+        assert_eq!(
+            store.names(),
+            vec!["other".to_owned(), "rig".to_owned()],
+            "sorted"
+        );
+    }
+
+    #[test]
+    fn removing_a_redprint_drops_its_payload() {
+        let mut store = RedprintStore::default();
+        store.register(template_payload("rig", 3));
+        assert_eq!(store.remove("rig"), Some(template_payload("rig", 3)));
+        assert!(!store.contains("rig"));
+        assert_eq!(store.remove("rig"), None);
+    }
+
+    #[test]
+    fn the_redprint_command_grammar() {
+        assert_eq!(
+            parse_command("buildinggadgets2 redprint list"),
+            Some(GadgetCommand::Redprint(RedprintCommand::List))
+        );
+        assert_eq!(
+            parse_command("/buildinggadgets2 redprint remove a"),
+            Some(GadgetCommand::Redprint(RedprintCommand::Remove(
+                "a".to_owned()
+            )))
+        );
+        assert_eq!(
+            parse_command("buildinggadgets2 redprint give b"),
+            Some(GadgetCommand::Redprint(RedprintCommand::Give(
+                "b".to_owned()
+            )))
+        );
+        for malformed in [
+            "buildinggadgets2 redprint",
+            "buildinggadgets2 redprint list a",
+            "buildinggadgets2 redprint remove",
+            "buildinggadgets2 redprint give two words",
+            "buildinggadgets2 redprint save a",
+            "buildinggadgets2 redprint remove bad/name",
+        ] {
+            assert_eq!(
+                parse_command(malformed),
+                Some(GadgetCommand::Invalid),
+                "{malformed}"
+            );
+        }
+    }
+
+    #[test]
+    fn redprint_step_lists_removes_and_gives() {
+        let mut store = RedprintStore::default();
+        store.register(template_payload("a", 3));
+        store.register(template_payload("b", 3));
+        assert_eq!(
+            redprint_step(&RedprintCommand::List, &mut store),
+            RedprintOutcome::List(vec!["a".to_owned(), "b".to_owned()])
+        );
+        assert_eq!(
+            redprint_step(&RedprintCommand::Give("b".to_owned()), &mut store),
+            RedprintOutcome::Give(template_payload("b", 3))
+        );
+        assert_eq!(
+            redprint_step(&RedprintCommand::Give("missing".to_owned()), &mut store),
+            RedprintOutcome::GiveFailed("missing".to_owned())
+        );
+        assert_eq!(
+            redprint_step(&RedprintCommand::Remove("a".to_owned()), &mut store),
+            RedprintOutcome::Removed(template_payload("a", 3))
+        );
+        assert!(!store.contains("a"), "remove drops the entry");
+        assert_eq!(
+            redprint_step(&RedprintCommand::Remove("a".to_owned()), &mut store),
+            RedprintOutcome::RemoveFailed("a".to_owned())
+        );
+        assert_eq!(
+            redprint_step(&RedprintCommand::List, &mut store),
+            RedprintOutcome::List(vec!["b".to_owned()])
+        );
+    }
+
+    #[test]
+    fn the_redprint_replies_name_the_store() {
+        assert_eq!(
+            redprint_list_reply(&["a".to_owned(), "b".to_owned()]),
+            "Redprints: a, b"
+        );
+        assert_eq!(redprint_list_reply(&[]), "Redprints: none");
+        assert_eq!(
+            redprint_removed_reply("a"),
+            "Successfully deleted redprint: a"
+        );
+        assert_eq!(
+            redprint_remove_failed_reply("a"),
+            "Failed to delete redprint: a"
+        );
+        assert_eq!(
+            redprint_given_reply(&template_payload("b", 3)),
+            "Redprint given: b (3 cells)"
+        );
+        assert_eq!(
+            redprint_give_failed_reply("b", "Steve"),
+            "Failed to give redprint b to Steve"
+        );
+        assert_eq!(
+            NAME_ALREADY_EXISTS,
+            "This name is already in use, either delete it with commands or give a new name."
+        );
+    }
+
+    #[test]
+    fn saving_a_redprint_registers_its_name_and_refuses_a_duplicate() {
+        let plan = [[0, 150, 0], [1, 150, 0], [2, 150, 0]];
+        let save = TemplateCommand::Save("rig".to_owned());
+        let empty = RedprintStore::default();
+        assert_eq!(
+            template_step(
+                &save,
+                TemplateGadget::Copy,
+                Some(&plan),
+                TemplateStorage::Redprint,
+                None,
+                &empty
+            ),
+            TemplateOutcome::Store {
+                payload: template_payload("rig", 3),
+                replace_with_template: false,
+                register_redprint: true,
+            }
+        );
+        // A template item is not the world store's.
+        assert_eq!(
+            template_step(
+                &save,
+                TemplateGadget::Copy,
+                Some(&plan),
+                TemplateStorage::Template,
+                None,
+                &empty
+            ),
+            TemplateOutcome::Store {
+                payload: template_payload("rig", 3),
+                replace_with_template: false,
+                register_redprint: false,
+            }
+        );
+        let mut taken = RedprintStore::default();
+        taken.register(template_payload("rig", 1));
+        assert_eq!(
+            template_step(
+                &save,
+                TemplateGadget::Copy,
+                Some(&plan),
+                TemplateStorage::Redprint,
+                None,
+                &taken
+            ),
+            TemplateOutcome::Refuse(NAME_ALREADY_EXISTS.to_owned())
+        );
+    }
+
+    #[test]
+    fn loading_a_redprint_reads_the_world_store() {
+        let mut store = RedprintStore::default();
+        store.register(template_payload("red", 3));
+        let load = TemplateCommand::Load("red".to_owned());
+        assert_eq!(
+            template_step(
+                &load,
+                TemplateGadget::Cut,
+                None,
+                TemplateStorage::Redprint,
+                None,
+                &store
+            ),
+            TemplateOutcome::Load {
+                payload: template_payload("red", 3)
+            }
+        );
+        // The store is the redprint's payload, not the stack's copy.
+        let stale = template_payload("red", 1);
+        assert_eq!(
+            template_step(
+                &load,
+                TemplateGadget::Cut,
+                None,
+                TemplateStorage::Redprint,
+                Some(&stale),
+                &store
+            ),
+            TemplateOutcome::Load {
+                payload: template_payload("red", 3)
+            }
+        );
+        assert!(matches!(
+            template_step(
+                &load,
+                TemplateGadget::Cut,
+                None,
+                TemplateStorage::Redprint,
+                None,
+                &RedprintStore::default()
+            ),
+            TemplateOutcome::Refuse(ref line) if line.contains("no redprint named red")
+        ));
+        // A redprint still only lands on the Cut/Paste gadget.
+        assert!(matches!(
+            template_step(
+                &load,
+                TemplateGadget::Copy,
+                None,
+                TemplateStorage::Redprint,
+                None,
+                &store
+            ),
+            TemplateOutcome::Refuse(ref line) if line.contains("redprint loads only onto a Cut Paste")
+        ));
     }
 }

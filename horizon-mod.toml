@@ -1,6 +1,6 @@
 id = "buildinggadgets2"
 name = "Building Gadgets 2"
-version = "0.2.11"
+version = "0.2.18"
 description = """A port of Building Gadgets 2 for Horizon. The building gadget's item, recipe, selection
 (sneak + right click stores the clicked block's state in the item's buildinggadgets2:gadget_state
 component) and all eight modes (build-to-me, vertical wall, vertical column, surface, horizontal
@@ -35,8 +35,25 @@ names the acting player and lets a protection mod cancel one position, so a clic
 and spends no item, and says so on the action bar with the symbol `blocked: no-cancellable-placement`.
 Every destination also passes the player's own placement gate (build permission, mayUseItemAt,
 the world border with its exclusive upper edges, and a dedicated server's spawn protection). The
-anchor, undo, energy, the block removal the destruction plan precedes, the real paste with its
-block-entity data copy, the rotate gadget and the screens are not ported yet."""
+Template Manager is carried too: its block (facing the player who places it), its `template` and
+`redprint` items, its recipe and a two-slot container whose slots take the Copy/Cut Paste gadgets and
+paper/template/redprint, one item each (a hopper is refused an invalid item), and its declared menu
+opens over the block: the screen shows the two own slots and the player's inventory. The redprint
+world store is
+carried too: the Template Manager's redprint saves register their names in the level's saved
+data (a duplicate name is refused with upstream's message), and
+`/buildinggadgets2 redprint list|remove|give <name>` lists, drops or hands back a stored
+redprint. The
+building gadget's FE energy is carried too: its 500000 FE buffer pays 50 FE per cell (creative
+is free), it is exposed as the item energy capability a charger fills, a click the buffer cannot
+fully pay for caps its cell count and names `not enough energy`, and
+`/buildinggadgets2 energy <n>` reads and sets it. Every other gadget has its own upstream
+buffer on the same pattern - exchanging 500000 FE at 100 per cell, Cut/Paste 5000000 at 50,
+Copy/Paste 1000000 and destruction 2000000 (50 each) - registered as that item's energy
+capability, named in its status line, and capping its destination plan's cell count with
+`not enough energy` (Copy's collection is free, as upstream says). The
+anchor, undo, the block removal the destruction plan precedes, the real paste with its
+block-entity data copy, the rotate gadget and the remaining screens are not ported yet."""
 authors = ["Direwolf20-MC", "AdLf0208"]
 # Licence of the original (MIT, Direwolf20-MC/BuildingGadgets2); the text and the
 # original copyright notice travel inside the package as LICENSE / LICENSE-NOTICE.md.
@@ -54,5 +71,5 @@ capabilities = ["registries"]
 
 [native]
 game = "26.3"
-horizon = "11cd4438f756aa5ed1fb90802dfde0cf7a9e38be"
+horizon = "7ec3f5b46c2cd06bff377e8080bffef3e7edff19"
 mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"

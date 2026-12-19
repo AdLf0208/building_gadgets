@@ -33,9 +33,12 @@ impl Hooks for Mod {
     /// Attach the gadget's behaviour to the item the package's content declares. A
     /// Part is scoped: the game asks it only for `buildinggadgets2:gadget_building`,
     /// so the hook never has to check the item.
-    fn register(&self, registrar: &mut dyn Registrar, _context: &RegistrationContext) {
+    fn register(&self, registrar: &mut dyn Registrar, context: &RegistrationContext) {
         let gadget = registrar.item_key(runtime::GADGET);
         registrar.item_part(gadget, support::Gadget);
+        // The gadget's FE buffer is the item energy capability a charger reaches (the same
+        // component the build spends): one handler for the building gadget.
+        support::declare_energy(registrar);
         // Slice 0.2.7: the destruction gadget plans a destination on a sneak click. Its
         // part is scoped to that item, so the two gadgets cannot answer each other's clicks.
         let destroy = registrar.item_key(runtime::DESTROY_GADGET);
@@ -52,6 +55,9 @@ impl Hooks for Mod {
         // sneak click. The jar's id is `gadget_cut_paste` (the Java class is `GadgetCutPaste`).
         let cut = registrar.item_key(runtime::CUT_GADGET);
         registrar.item_part(cut, support::CutGadget);
+        // The machines slice: the Template Manager's block entity, menu and
+        // two-slot container (its block and items are content).
+        support::declare_template_manager(registrar, context);
     }
 
     /// Declare the component that holds the gadget's range and selection, before
