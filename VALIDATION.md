@@ -1,6 +1,6 @@
 # Validation
 
-## 0.2.10 (the current package)
+## 0.2.10 (historical; the current package is 0.2.16 - see `notes.md`)
 
 Pin **Horizon `0a875da91dbb0fdcb7ba8c42c11341aa229af51a` + horizon-mixins
 `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`**. Slice 9 carries the Cut/Paste gadget
