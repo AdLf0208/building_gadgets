@@ -70,7 +70,7 @@ against the pinned game build; the SDK in `.horizon/sdk/` is fetched by
 `cargo horizon-mod` and never packed.
 
 ```text
-horizon-mod.toml               id, version 0.2.27, api 0.2, side both, [native] pins
+horizon-mod.toml               id, version 0.2.28, api 0.2, side both, [native] pins (ee172b7, game 26.4.1)
 Cargo.toml                     one crate; the only dependency is horizon-mod-api
 src/lib.rs                     the one `impl Hooks` (five item parts, component, commands, wheel)
 src/support.rs                 game glue: component, inventory, the cleaned selection, the four destination plans, the template manager's container/menu/store, commands, wheel
@@ -102,7 +102,7 @@ rm -f Cargo.lock                                           # a packed lock chang
 CARGO_INCREMENTAL=0 cargo horizon-mod build                # -> target/horizon-mod/buildinggadgets2.hmod
 cp target/horizon-mod/buildinggadgets2.hmod ./buildinggadgets2.hmod
 cargo horizon-mod check buildinggadgets2.hmod              # the registry's own check
-cargo horizon-mod fits buildinggadgets2.hmod --build c666da0
+cargo horizon-mod fits buildinggadgets2.hmod --build ee172b7
 ```
 
 ## In-game check

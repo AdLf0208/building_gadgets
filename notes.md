@@ -4587,3 +4587,93 @@ CI: backend=github (ROUTE_DECISION backend=github kind=full run=51474650777 runn
 ## Next slice
 
 **Family:** the remaining template-manager fidelity gaps are exhausted at this pin: the manager GUI widgets stay `blocked(mod-menu-open-refused)` / the screen-open boundary, and the paste/cut writes stay `blocked(no-cancellable-placement)` while the preview stays `blocked(no-client-held-stack-components)`. **Gap line:** *"The paste/cut write stays held (`blocked: no-cancellable-placement`); the preview stays `blocked(no-client-held-stack-components)`; the `RenderBlock` clause stays `blocked(no-render-block-surface)`"*. **Tier fit:** a new pin audit is the next useful slice - re-check the three holds and the manager menu-open surface at the next campaign pin before inventing a new family. **In-game assertion for the next unblocked family (paste write, when the placement hold lifts):** with a Copy/Paste gadget holding a 3-cell plan, sneak-click a target and assert the parsed status/action reply names `3 placed`, the world holds the three blocks and the source plan is consumed; `SELFTEST=1` inverts the count to 4 and must reject with `EXIT:1`. For a pin audit: record the exact SDK grep cites for `cancellable` placement, held-stack components and `open_menu`, and report `blocked(<symbol>)` without a version bump when each remains absent.
+
+## Slice 40 - 0.2.28: the ee172b7 re-cut - Screen API, and the flowing-fluid clause at 26.4.1 (2026-12-24, delivered)
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+**Goal source.** The campaign re-pin to `ee172b7b26ebc080a62d0914363e5e3c4de68c84` + mixins `4b21053b491513f3991272cca1898e39889de06c` + launcher 0.2.123 (game 26.4.1): every native port must be re-cut before its next compile (`ports/tools/repin-port.sh buildinggadgets2 --bump patch --apply`). The slice-39 slice (redprint UUID BiMap, duplicate refusal, targeted give) was already delivered and published as 0.2.27; this slice is the re-cut plus the two product adaptations the new SDK and game forced.
+
+**Gate (2026-12-24).** `licence-gate.py buildinggadgets2`: `buildinggadgets2: MIT  status=ported -> dispatchable`, **exit 0**. `dispatch-gate.py buildinggadgets2`: **exit 0** (`OURS on main (status=ported): publish an Update, never an Add`). `precheck-mod.py`: exit 3 (`already ported`, the expected continuation verdict). Registry checked: `mods/buildinggadgets2.toml` on `main` newest record **0.2.27** (`93a3666f...`), no open PR for the id; **0.2.28** is the next unused version. Pin gate waited in-turn for `ports/_shared/sdk/ee172b7/sdk.json` + `ee172b7` in `repin-port.sh`/`repin_plan.py`; then `repin-port.sh buildinggadgets2 --bump patch --apply` exit 0 moved `horizon-mod.toml` to `version = "0.2.28"`, `game = "26.4.1"`, `horizon = ee172b7...`, staged `.horizon/sdk/` from `ports/_shared/sdk/ee172b7/`. `Cargo.toml` was bumped to 0.2.28 to match.
+
+### What changed
+
+- `ports/buildinggadgets2/horizon-mod.toml`: re-cut to `ee172b7` / game `26.4.1`, version 0.2.28. `Cargo.toml`: version 0.2.28. `.horizon/sdk/`: staged ee172b7 SDK.
+- `ports/buildinggadgets2/src/support.rs`: `Screen.slots` at ee172b7 is `Vec<Option<[f32; 2]>>` again (the `ScreenSlot` type was removed; empty-slot icons and equipment slots moved to `ScreenExtras`), so the `ScreenSlot` import and the two `ScreenSlot { position, no_item_icon }` mappings are gone; `manager_screen` passes `runtime::template_screen_slots()` directly. The manager screen unit test asserts the new shape. `ModContainer` lost its `facing` field, so `manager_container` drops the now-needless `..ModContainer::default()`.
+- `ports/buildinggadgets2/src/runtime.rs`: new pure `state_liquid_fluid(&str) -> Option<FluidAt>`: a vanilla `minecraft:water`/`minecraft:lava` state string's `level` property gives source (`level=0`) vs flowing (`level=1..=15`, amount 8-level, 8 for falling), the engine's own `FluidState::from_block` reading; `None` for every other block or a malformed row. New unit test `a_vanilla_liquid_state_carries_its_own_source_and_level`.
+- `ports/buildinggadgets2/src/support.rs`: new `fluid_at(host, level, pos, state)` helper used by `selectable` and `destroy_facts`: the vanilla liquid's own state property answers first, every other state takes `level.fluid_state(host, pos)`.
+- `ports/buildinggadgets2/tools/e2e.sh`: `CTL` default `horizon-ee172b7`, `RES` default `26.4.1`; `exchange_water` now asserts the rig's states are `minecraft:water[level=0] | minecraft:water[level=1]` (a source and a flowing cell) before clicking; `select_block` waits 3 ticks after `key shift down` (1 tick raced `isSecondaryUseActive` once at 26.4.1 and answered a plain build).
+- `ports/buildinggadgets2/README.md`: 0.2.28, ee172b7/26.4.1.
+
+### Why the fluid change (measured root cause, not a guess)
+
+At `ee172b7` the pin's `api_fluid_state` (`crates/horizon-client/src/game/modding/native_world_read.rs:84-97`) maps an engine fluid kind through `FluidKind::vanilla_index()` (5-entry 26.3 order: `FlowingWater = 1`) into `world_fluid_key(index)`, while `resolve_fluids` is fed `FluidKind::ALL.map(name)` (5 names) and 26.4's `block-behaviours.json` `fluids` list has only 3 entries (`minecraft:empty, minecraft:water, minecraft:lava`). `state_fluid_state`/`level_fluid_state` therefore answer `None` for a flowing vanilla water/lava cell; the port's "an unanswered fluid read is not a refusal" rule then accepted the flowing cell, so `exchange_water` planned 2 cells instead of 1. The 26.4.1 `block-behaviours.json` rows for `water[level=1..7]` are `fluid_id=1, amount=7..1, falling=false` and `level=8..15` `amount=8, falling=true` — the same source/flowing split `FluidState::from_block` (`horizon-world/src/fluid.rs:481-525`) applies to the block state, which is what the port reads for vanilla liquids now. Not a port defect fixed: the pin's mapping; a pin fix would be `api_fluid_state` using `registry_id()` / `from_registry_id` at 26.4. (Recorded as an upstream pin note; no upstream report filed.)
+
+### Red -> green (hosted, Tier G primary)
+
+- **Red: run 51606599641** (branch head `15e7caa`, re-cut bytes, no source edit): `fmt EXIT:0`; `unit.log` `error[E0432]: unresolved import mod_api::ScreenSlot` (`src/support.rs:1966`) + `EXIT:101`; e2e skipped by `needs: ladder`.
+- **Red: run 51629468321** (branch head `3368d75`, after the fluid fix): `fmt EXIT:1` (one rustfmt wrap in `fluid_at`); test/clippy/e2e skipped. Diffs applied by hand (no host-side fmt).
+- **Red: run 51610752150** (branch head `2780df2`, Screen fix + `needless_update` fix): ladder green (145 tests, clippy 0, package 150,554 B `ca9f4c96...`, CHECK/FITS 0, native build 0); e2e **failed** at `exchange_water` (planned 2, expected 1); the diagnostic run **51624351528** printed `water states: minecraft:water[level=0] | minecraft:water[level=1]` and the planned cells `[[1,150,0],[2,150,0]]`.
+- **Red: run 51630506953** (branch head `c4713da`, fluid fix in, ladder green 145 tests, package 151,361 B `898d973a...`): e2e failed at `clean_selection` — the sneak click was answered with a plain build (a 1-tick `key shift down` → `use-item` race in `select_block`), not a product failure.
+- **Green: run 51632644580** (branch head `7b1a879`, GitHub-hosted `ubuntu-24.04`, `ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04`): `fmt EXIT:0`; `test result: ok. 145 passed; 0 failed` + `EXIT:0`; clippy `EXIT:0`, 0 warnings; package built twice `BUILD_CMP=identical` **151,361 B** sha256 `898d973a3a56b87d25b7762565fcb592f5ad7dada3d820b48ce752699389e3a3`; `CHECK_EXIT=0` (`buildinggadgets2 0.2.28 ... ee172b7b.../4b21053b..., for 26.4.1`); `FITS_EXIT=0` (`ee172b7  made for`); native build `EXIT:0` (`native-ee172b7-feeb5ee0bea2 built and selected`); e2e default `PASS` + `EXIT:0`; inverted `SELFTEST` `FAIL: SELFTEST: all 42 phases rejected a deliberately wrong expectation (126 assertions) (selftest, must fail)` + `EXIT:1`; `SHOT_GATE=PASS run=51632644580 mod=buildinggadgets2 frames=5`. `gh-slice.sh mirror` deployed the package to `ports/buildinggadgets2/buildinggadgets2.hmod` (`PACKAGE_DEPLOYED ... size=151361 sha256=898d973a...`).
+
+### In game (quoted from the green run's `e2e-human.log`)
+
+```
+== exchange phase exchange_water: two cells beside the clicked stone, 1 planned ==
+  cells (1,150,0) and (2,150,0): minecraft:water, minecraft:water
+  water states: minecraft:water[level=0] | minecraft:water[level=1]
+  selection reply: Selected minecraft:stone
+  fuzzy reply: Gadget fuzzy on
+  plan reply: Exchanging Gadget: planned 1 cell, 0 placed, 0 removed (blocked: no-cancellable-placement)
+  status: Exchanging Gadget: range 5, planned 1 cells, 0 placed, 0 removed, energy 500000/500000 (blocked: no-cancellable-placement)
+  refilled plan reply: Exchanging Gadget: planned 2 cells, 0 placed, 0 removed (blocked: no-cancellable-placement)
+```
+
+The 42-phase default leg is otherwise the slice-39 contract, unchanged and passing at 26.4.1: the redprint world store (`Redprints: a`, refused re-save of the same item as `b`, `give a` 3 cells, `cut 3 cells`), the deny tag, cleanBlockState, all nine modes held with the upstream cell counts, the Copy/Cut water rigs (2 then 3 cells), the FE buffers, the manager menu and container. The counterfactual is the same run's `SELFTEST=1` leg: it rejected all 42 phases (126 assertions), including the flowing-water clause (`SELFTEST: exchange_water: the refilled plan reply was '... planned 2 cells ...', expected '... planned 1 cell ...'`), ending `EXIT:1`.
+
+### Coverage delta (the 0.2.27 table's other rows keep their verdicts)
+
+| Family | Verdict |
+|---|---|
+| Exchange/Copy/Cut flowing-fluid clause at 26.4.1 | **tested in game** — `exchange_water` states `water[level=0] | water[level=1]`, plans 1 then 2; Copy/Cut water rigs 2 then 3; unit `a_vanilla_liquid_state_carries_its_own_source_and_level`; `SELFTEST` rejects |
+| Template Manager screen at ee172b7 (`Screen.slots: Vec<Option<[f32; 2]>>`) | unit tested — `the_manager_screen_is_the_two_declared_slots` (compile-checked at ee172b7); the menu-open e2e phase still passes |
+| `ModContainer` without `facing` | unit tested — `the_manager_container_is_two_slots_reached_from_every_face`; container e2e phase passes |
+
+**Upstream defects fixed:** none this slice (the fluid `None` read is a pin mapping defect, recorded above, worked around inside the port).
+
+### Gaps (0.2.28)
+
+The paste/cut write stays held (`blocked: no-cancellable-placement`); the preview stays `blocked(no-client-held-stack-components)`; the `RenderBlock` clause stays `blocked(no-render-block-surface)`; undo, the mode wheel, GUI screens and bound inventories are unchanged. The pin's `state_fluid_state` answering `None` for flowing vanilla water/lava is worked around in the port for vanilla liquids only; a mod fluid's flowing state keeps the host's read.
+
+### Verification (0.2.28)
+
+| Check | Result |
+|---|---|
+| `cargo fmt --check` / `cargo clippy --all-targets -- -D warnings` | `EXIT:0` / `EXIT:0`, 0 warnings (hosted `fmt.log`/`clippy.log`) |
+| `cargo test` | **145 passed**, 0 failed (hosted `unit.log`, `EXIT:0`; red first `EXIT:101` run 51606599641) |
+| package build x2 | **151,361 B**, sha256 `898d973a3a56b87d25b7762565fcb592f5ad7dada3d820b48ce752699389e3a3`, `BUILD_CMP=identical` |
+| `cargo horizon-mod check` / `fits --build ee172b7` | `CHECK_EXIT=0` / `FITS_EXIT=0`, `SDK_PIN=ee172b7` |
+| native build | `EXIT:0` — `native-ee172b7-feeb5ee0bea2 built and selected for its instance` |
+| e2e default (42 phases) | `PASS` + `EXIT:0` |
+| e2e `SELFTEST` (inverted) | 42/42 phases rejected, 126 assertions, `FAIL` + `EXIT:1` |
+| `SHOT_GATE` | `PASS run=51632644580 mod=buildinggadgets2 frames=5` |
+| frames read-open | 5, hashes in `ports/_shared/evidence/buildinggadgets2/visual-51632644580.md`, all agree, PNGs deleted |
+| `verify-sdk-package.py buildinggadgets2` | 1/1, exit 0 (`package matches the tree`, 151361 B `898d973a...`, 145 tests, 0 clippy warnings) |
+| `check-slice.py buildinggadgets2 --strict --shots` | exit 0 (`ok pin, ladder, both verdicts, notes, shots`) |
+| `check-e2e-logs.py buildinggadgets2 --strict --shots` | exit 0 (`logs=18 ok=18 missing-exit=0 bad-exit=0 shot-problems=0`) |
+| `check-skills.py --notes ports/buildinggadgets2 --strict` | exit 0 (`Skills line present`, SKILLS GATE: PASS) |
+| `check-skills.py --vision <report + notes>` | exit 0 both |
+| `check-skills.py --ci <report + notes>` | exit 0 both |
+
+Visual: screenshots read-open 5 frame(s), sha256 21ce0cb0fc2a1fffbbdf37d1e7eddf7287b2c966271527234ff255f3a9886023 cc658fdd167a11844d9a32be4838cd056f246d9735b592a071d83c8cf502c7c4 13d80470347509a01da301a898bc4b501f1cf648565b28b264af7a279d83bf80 ddb611ecacb6d326c3f2044d6f397a92f8f9ca84df59b5c4f63a7ed2fd93dc2d ead4bbc48723c7d1014b599e4440eb95d774e1cff75d47f57822da11b5502990, verdict recorded, PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04; push-triggered run 51632644580 on branch head 7b1a879, GitHub-hosted ubuntu-24.04); single backend: no other backend tried
+
+### Changelog (0.2.28)
+
+> **Building Gadgets 2 0.2.28** - the re-cut to SDK `ee172b7` + mixins `4b21053b` + launcher 0.2.123 (game 26.4.1). The Template Manager's screen uses the new `Screen.slots: Vec<Option<[f32; 2]>>` shape (`ScreenSlot` was removed; the icons moved to `ScreenExtras`) and `ModContainer` drops its removed `facing` field. At 26.4.1 the pin's `state_fluid_state` answers `None` for flowing vanilla water/lava (a 5-kind index into the 3-fluid 26.4 registry), so the port reads a vanilla liquid's own `level` property for the source/flowing clause (`state_liquid_fluid`, matching the engine's `FluidState::from_block`): the exchange's water rig plans 1 cell then 2 once refilled, and the Copy/Cut rigs read 2 then 3. Proved in game on the delivered bytes at ee172b7: 145 tests, 42 phases PASS, SELFTEST 42/42 rejected (126 assertions, EXIT:1), 5 frames read-open. The writes stay held (`blocked: no-cancellable-placement`).
+
+## Next slice
+
+**Family:** at `ee172b7` the three holds are unchanged in the SDK surface — no cancellable actor-aware placement call (so the paste/cut/build writes stay `blocked(no-cancellable-placement)`), no client-side held-stack component read (preview stays `blocked(no-client-held-stack-components)`), no `RenderBlock` query (`blocked(no-render-block-surface)`) — so the next useful slice is a **pin re-gate at `ee172b7`**: re-check those three holds against `ports/_shared/sdk/ee172b7/surface.json` and the pin's `crates/` (exact grep cites in the report), and re-check the flowing-fluid clause now that 26.4.1 is the game (the port reads vanilla liquid `level` itself; the pin's `api_fluid_state` still maps `FlowingWater`'s 5-kind index into the 3-fluid registry, so a mod fluid's flowing state should be checked too). **Gap line:** *"The paste/cut write stays held (`blocked: no-cancellable-placement`); the preview stays `blocked(no-client-held-stack-components)`; the `RenderBlock` clause stays `blocked(no-render-block-surface)`"*. **In-game assertion for the next unblocked family (paste write, when the placement hold lifts):** with a Copy/Paste gadget holding a 3-cell plan, sneak-click a target and assert the parsed status/action reply names `3 placed`, the world holds the three blocks and the source plan is consumed; `SELFTEST=1` inverts the count to 4 and must reject with `EXIT:1`. For a pin audit: record the exact SDK grep cites for `cancellable` placement, held-stack components and `open_menu`, and report `blocked(<symbol>)` without a version bump when each remains absent.

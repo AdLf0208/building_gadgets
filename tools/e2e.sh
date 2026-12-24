@@ -168,9 +168,9 @@ CLONE=${CLONE:-/home/adlf/Desktop/all_the_mods_10_rust_rewrite}
 # The port root: the repo root on the hosted checkout (the whole repo IS the port
 # there, `bash tools/e2e.sh` from it), ports/buildinggadgets2 in the campaign tree.
 PORT=${PORT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}
-CTL=${CTL:-$CLONE/ports/_shared/bin/horizon-c666da0/horizon-ctl}
+CTL=${CTL:-$CLONE/ports/_shared/bin/horizon-ee172b7/horizon-ctl}
 GAME=${GAME:-}
-RES=${RES:-${HORIZON_RES:-/home/adlf/Desktop/horizon/.local/horizon-client/26.3}}
+RES=${RES:-${HORIZON_RES:-/home/adlf/Desktop/horizon/.local/horizon-client/26.4.1}}
 # `/tmp` is a 7.5 GB tmpfs: the launcher exports E2E_TMP on real disk, so honour it.
 TMP=${E2E_TMP:-/tmp/opencode}
 SOCK=${SOCK:-$TMP/buildinggadgets2-modes.sock}
@@ -297,12 +297,12 @@ reset_stage() {
 
 select_block() {
     ctl key shift down
-    ctl wait 1
+    ctl wait 3
     [ "$(sneaking)" = "true" ] || fail "the player is not sneaking after 'key shift down'"
     ctl use-item
     ctl wait 4
     ctl key shift up
-    ctl wait 1
+    ctl wait 2
     [ "$(sneaking)" = "false" ] || fail "the player is still sneaking after 'key shift up'"
 }
 
@@ -1007,6 +1007,12 @@ exchange_phase() {
     cell_a=$(block_at 1 150 0)
     cell_b=$(block_at 2 150 0)
     echo "  cells (1,150,0) and (2,150,0): $cell_a, $cell_b"
+    if [ "$name" = "exchange_water" ]; then
+        echo "  water states: $(state_at 1 150 0) | $(state_at 2 150 0)"
+        [ "$(state_at 1 150 0)" = "minecraft:water[level=0]" ] \
+            && [ "$(state_at 2 150 0)" = "minecraft:water[level=1]" ] \
+            || phase_fail "$name: the rig's states are '$(state_at 1 150 0)' and '$(state_at 2 150 0)', expected a source and a flowing cell"
+    fi
     [ "$cell_a" = "$material_a" ] && [ "$cell_b" = "$material_b" ] \
         || phase_fail "$name: the rig cells are '$cell_a' and '$cell_b', expected $material_a and $material_b"
 

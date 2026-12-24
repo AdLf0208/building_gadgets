@@ -466,15 +466,35 @@ fn selectable(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3], state: Bloc
     ) {
         return false;
     }
-    let fluid = level.fluid_state(host, pos).map(|fluid| runtime::FluidAt {
-        amount: u32::from(fluid.amount),
-        source: fluid.source,
-    });
+    let fluid = fluid_at(host, level, pos, state);
     runtime::selectable(
         host.block_in_tag(state.block(), runtime::DENY_TAG),
         facts.destroy_speed(state),
         fluid,
     )
+}
+
+/// The fluid facts at one cell: a vanilla flowing water/lava state answers from its own
+/// `level` property, because at pin ee172b7 `state_fluid_state` answers `None` for a
+/// flowing vanilla fluid (`api_fluid_state` looks up `FlowingWater`'s five-entry vanilla
+/// index 1 in the 26.4 three-fluid registry, which has no flowing entry). Every other
+/// state takes the host's read.
+fn fluid_at(
+    host: &dyn ServerHost,
+    level: LevelRef,
+    pos: [i32; 3],
+    state: BlockState,
+) -> Option<runtime::FluidAt> {
+    let state_fluid = host
+        .block_state_string(state)
+        .and_then(|text| runtime::state_liquid_fluid(&text));
+    if let Some(fluid) = state_fluid {
+        return Some(fluid);
+    }
+    level.fluid_state(host, pos).map(|fluid| runtime::FluidAt {
+        amount: u32::from(fluid.amount),
+        source: fluid.source,
+    })
 }
 
 /// The three queryable clauses of `isValidDestroyBlockState` at one cell. Air is answered by
@@ -493,10 +513,7 @@ fn destroy_facts(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> Optio
         air,
         destroy_speed: facts.destroy_speed(state),
         deny_tagged: host.block_in_tag(state.block(), runtime::DENY_TAG),
-        fluid: level.fluid_state(host, pos).map(|fluid| runtime::FluidAt {
-            amount: u32::from(fluid.amount),
-            source: fluid.source,
-        }),
+        fluid: fluid_at(host, level, pos, state),
         // `None` only for a state the host does not know; the state came from the level,
         // so an unanswered read is refused rather than silently allowed.
         block_entity: facts.has_block_entity(state).unwrap_or(true),
@@ -1963,8 +1980,7 @@ use std::sync::OnceLock;
 use mod_api::{
     BlockEntityEvent, BlockEntityPart, BlockEntityRef, BlockPart, CanPlaceItemEvent, Compound,
     LevelHost, LevelSide, MenuPart, MenuSlotRulesEvent, ModContainer, Registrar,
-    RegistrationContext, Screen, ScreenEvent, ScreenSlot, StateForPlacementEvent,
-    UseWithoutItemEvent,
+    RegistrationContext, Screen, ScreenEvent, StateForPlacementEvent, UseWithoutItemEvent,
 };
 
 /// The item keys the manager's admission rule classifies against, resolved once at
@@ -2416,7 +2432,6 @@ fn manager_container() -> ModContainer {
         inputs: all.clone(),
         outputs: all,
         menu: Some(runtime::TEMPLATE_MENU.to_owned()),
-        ..ModContainer::default()
     }
 }
 
@@ -2426,18 +2441,10 @@ fn manager_screen() -> Screen {
     Screen {
         width: runtime::TEMPLATE_SCREEN_WIDTH,
         height: runtime::TEMPLATE_SCREEN_HEIGHT,
-        // `Screen.slots` became `Option<ScreenSlot>` at pin c666da0 (the icon joined
-        // the position): this port draws no empty-slot icons, so each slot is its
-        // position with none.
-        slots: runtime::template_screen_slots()
-            .into_iter()
-            .map(|slot| {
-                slot.map(|position| ScreenSlot {
-                    position,
-                    no_item_icon: None,
-                })
-            })
-            .collect(),
+        // At pin ee172b7 `Screen.slots` is `Vec<Option<[f32; 2]>>` again (the
+        // empty-slot icons and equipment slots moved to `ScreenExtras`): this
+        // port draws no icons, so each own slot is its position.
+        slots: runtime::template_screen_slots(),
         inventory_y: runtime::TEMPLATE_INVENTORY_Y,
         inventory_x: runtime::TEMPLATE_INVENTORY_X,
         own_labels: false,
@@ -2648,16 +2655,7 @@ mod template_manager_tests {
         );
         assert_eq!(
             screen.slots,
-            vec![
-                Some(ScreenSlot {
-                    position: [132.0, 18.0],
-                    no_item_icon: None
-                }),
-                Some(ScreenSlot {
-                    position: [132.0, 63.0],
-                    no_item_icon: None
-                }),
-            ],
+            vec![Some([132.0, 18.0]), Some([132.0, 63.0])],
             "the two own slots at the Java container's positions"
         );
         assert!(!screen.own_labels);

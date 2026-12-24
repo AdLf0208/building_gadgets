@@ -226,6 +226,37 @@ pub struct FluidAt {
     pub source: bool,
 }
 
+/// The fluid facts a vanilla liquid block state string encodes, for the two liquid
+/// blocks whose flowing state the ee172b7 pin's `state_fluid_state` cannot name:
+/// `minecraft:water` and `minecraft:lava`. `level=0` is a source; `level=1..=15` is
+/// flowing (8 and up falling), the same reading as the engine's `FluidState::from_block`.
+/// `None` for any other block or malformed row, so the host's own read stands.
+#[must_use]
+pub fn state_liquid_fluid(state: &str) -> Option<FluidAt> {
+    let parsed = parse_state(state)?;
+    if !matches!(parsed.block, "minecraft:water" | "minecraft:lava") {
+        return None;
+    }
+    let value = parsed
+        .properties
+        .iter()
+        .find(|(name, _)| *name == "level")?
+        .1;
+    let level: u32 = value.parse().ok()?;
+    if level > 15 {
+        return None;
+    }
+    let amount = if level == 0 || level >= 8 {
+        8
+    } else {
+        8 - level
+    };
+    Some(FluidAt {
+        amount,
+        source: level == 0,
+    })
+}
+
 /// `GadgetUtils.isValidBlockState`: what a sneak right click may store in the gadget — a block
 /// that is not in the deny tag, that has a readable destroy speed and is not unbreakable, and
 /// that is not a flowing fluid. `None` for a fact the host could not answer refuses it, as the
@@ -3480,6 +3511,55 @@ mod tests {
         assert!(selectable(Some(false), Some(100.0), Some(source)));
         assert!(!selectable(Some(false), Some(100.0), Some(flowing)));
         assert!(selectable(None, Some(100.0), None), "no fluid read");
+    }
+
+    /// A vanilla liquid's `level` property says source (0) or flowing (1..=15), the same
+    /// reading as the engine's `FluidState::from_block`, for the flowing states the pin's
+    /// `state_fluid_state` cannot name; any other block is left to the host's read.
+    #[test]
+    fn a_vanilla_liquid_state_carries_its_own_source_and_level() {
+        assert_eq!(
+            state_liquid_fluid("minecraft:water[level=0]"),
+            Some(FluidAt {
+                amount: 8,
+                source: true
+            })
+        );
+        assert_eq!(
+            state_liquid_fluid("minecraft:water[level=1]"),
+            Some(FluidAt {
+                amount: 7,
+                source: false
+            })
+        );
+        assert_eq!(
+            state_liquid_fluid("minecraft:water[level=7]"),
+            Some(FluidAt {
+                amount: 1,
+                source: false
+            })
+        );
+        assert_eq!(
+            state_liquid_fluid("minecraft:water[level=8]"),
+            Some(FluidAt {
+                amount: 8,
+                source: false
+            })
+        );
+        assert_eq!(
+            state_liquid_fluid("minecraft:lava[level=3]"),
+            Some(FluidAt {
+                amount: 5,
+                source: false
+            })
+        );
+        assert_eq!(state_liquid_fluid("minecraft:stone"), None);
+        assert_eq!(state_liquid_fluid("minecraft:water[level=16]"), None);
+        assert_eq!(
+            state_liquid_fluid("mod:acid[level=1]"),
+            None,
+            "a mod fluid keeps the host's own read"
+        );
     }
 
     /// The destination half: a cell whose block is in the tag is never written into, and an
