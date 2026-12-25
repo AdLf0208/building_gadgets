@@ -8,18 +8,21 @@
 //! The 0.1.0 bundle did the same through the retired native hooks; the mapping is in
 //! `notes.md` under `## Migration to the SDK format`.
 
+use std::sync::{Mutex, OnceLock};
+
 use mod_api::{
     AttachmentCodec, AttachmentError, AttachmentType, BlockFace, BlockMetadata, BlockState,
     BlockUpdateFlags, ClientHost, ClipBlock, ClipFluid, Command, CommandArgumentValue,
-    CommandInvocation, CommandSource, Component, Dist, EntityRef, Flow, Hand, Holder, Host,
-    HostBlockStates, HostSide, HostTransaction, InteractionResult, ItemKey, ItemPart, ItemStack,
-    LevelRef, MouseScrollingEvent, PlayerRef, RunModCommandEvent, ServerHost, Tag, Text,
-    TooltipEvent, UseOnEvent,
+    CommandInvocation, CommandSource, Component, Dist, EntityRef, EquipmentSlot, Flow, Hand,
+    Holder, Host, HostBlockStates, HostSide, HostTransaction, Identifier, InteractionResult,
+    ItemKey, ItemPart, ItemStack, LevelRef, ModelRef, MouseScrollingEvent, PlayerRef,
+    RenderLevelStage, RenderLevelStageEvent, RunModCommandEvent, ServerHost, StandaloneModelsEvent,
+    Tag, Text, TooltipEvent, UseOnEvent,
 };
 
 use crate::runtime::{
     self, COPY_GADGET, CUT_GADGET, DEFAULT_RANGE, DESTROY_GADGET, DestroyFacts, DestroyWorld,
-    EXCHANGE_GADGET, GadgetCommand, MAX_RANGE, Mode, PlayerView,
+    EXCHANGE_GADGET, GadgetCommand, MAX_RANGE, Mode, PREVIEW_TINT, PlayerView, preview_cells,
 };
 
 /// The persisted state component, upstream's `GadgetNBT` payload on the stack.
@@ -1973,9 +1976,191 @@ pub fn scroll(host: &mut dyn ClientHost, event: &mut MouseScrollingEvent) -> Flo
     let _ = host.send_chat(&format!("/buildinggadgets2 range {next}"));
     Flow::Cancel
 }
-// --- The Template Manager (the machines slice) ---
 
-use std::sync::OnceLock;
+// --- The held-cell preview (the client render slice) ---
+
+/// The standalone model the ghost cubes draw: a plain white cube with `tintindex: 0` on
+/// every face, so no texture bytes travel in this package.
+pub const PREVIEW_MODEL: &str = "buildinggadgets2:block/preview_cell";
+
+/// The client's preview cache: the resolved model handle (reacquired after every resource
+/// reload) and the cells the last client tick planned from the held gadget's own component.
+#[derive(Default)]
+struct PreviewCache {
+    model: Option<ModelRef>,
+    cells: Vec<[i32; 3]>,
+}
+
+fn preview_cache() -> &'static Mutex<PreviewCache> {
+    static CACHE: OnceLock<Mutex<PreviewCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(PreviewCache::default()))
+}
+
+/// Client-level reads for the preview's world plan: the same replaceable, height and deny-tag
+/// clauses as the server's gate, without the server-only protection/border query.
+struct ClientWorld<'a> {
+    host: &'a dyn ClientHost,
+    level: LevelRef,
+}
+
+impl runtime::World for ClientWorld<'_> {
+    fn can_place(&mut self, pos: [i32; 3]) -> bool {
+        let Some(existing) = self.level.block_state(self.host, pos) else {
+            return false;
+        };
+        if runtime::denied(self.host.block_in_tag(existing.block(), runtime::DENY_TAG)) {
+            return false;
+        }
+        self.host.block_states().replaceable(existing) == Some(true)
+    }
+
+    fn same_state(&mut self, a: [i32; 3], b: [i32; 3]) -> bool {
+        let (Some(one), Some(two)) = (
+            self.level.block_state(self.host, a),
+            self.level.block_state(self.host, b),
+        ) else {
+            return false;
+        };
+        match (
+            self.host.block_state_string(one),
+            self.host.block_state_string(two),
+        ) {
+            (Some(one), Some(two)) => one == two,
+            _ => false,
+        }
+    }
+}
+
+/// The client's own held main-hand stack, with its item components, at `ee172b7`.
+fn local_gadget(host: &dyn ClientHost) -> Option<ItemStack> {
+    let stack = host.local_equipment(EquipmentSlot::MainHand)?;
+    (stack.item().id(host) == runtime::GADGET).then_some(stack)
+}
+
+/// The planned ghost cells for the client's own held gadget and crosshair, or none when no
+/// gadget is held, no block is selected, or no block is aimed at within reach.
+fn client_preview_cells(host: &dyn ClientHost) -> Option<Vec<[i32; 3]>> {
+    let stack = local_gadget(host)?;
+    let state = read_state(&stack);
+    let selected = state.selected.as_deref()?;
+    host.block_state_id(selected)?;
+    let player = host.local_player()?;
+    let level = player.level(host)?;
+    let entity = EntityRef::from(player);
+    let position = entity.position(host)?;
+    let eye = [
+        position[0],
+        position[1] + entity.eye_height(host).unwrap_or(1.62),
+        position[2],
+    ];
+    let [yaw, pitch] = entity.rotation(host)?;
+    let hit = level.clip(
+        host,
+        eye,
+        runtime::clip_end(
+            eye,
+            runtime::look_vector(yaw, pitch),
+            runtime::PREVIEW_REACH,
+        ),
+        ClipBlock::Outline,
+        ClipFluid::None,
+    )?;
+    if hit.miss {
+        return Some(Vec::new());
+    }
+    let anchor = read_anchor(&stack);
+    let base = runtime::plan_base(anchor.as_ref(), hit.block);
+    let saved = anchor.as_ref().and_then(runtime::anchored_cells);
+    let request = runtime::BuildRequest {
+        clicked: base,
+        face: face_vector(hit.face),
+        facing: runtime::facing_from_yaw(yaw),
+        player: PlayerView {
+            block: [
+                position[0].floor() as i32,
+                position[1].floor() as i32,
+                position[2].floor() as i32,
+            ],
+            y: position[1],
+            eye_y: eye[1],
+        },
+        place_on_top: state.place_on_top,
+        range: state.range,
+    };
+    let stored = match stack.get(&GadgetEnergyComponent) {
+        Some(energy) => u32::try_from(energy).unwrap_or(0),
+        None => 0,
+    };
+    let energy = runtime::EnergyView::new(stored, player.is_creative(host).unwrap_or(false));
+    let mut world = ClientWorld { host, level };
+    Some(
+        preview_cells(&mut world, state.mode, &request, saved.as_deref(), energy)
+            .into_iter()
+            .map(|ghost| {
+                debug_assert_eq!(ghost.tint, PREVIEW_TINT);
+                ghost.cell
+            })
+            .collect(),
+    )
+}
+
+/// Declare the ghost cube's model before client resources load.
+pub fn standalone_models(
+    _context: &mod_api::RegistrationContext,
+    event: &mut StandaloneModelsEvent<'_>,
+) {
+    event.models.push(PREVIEW_MODEL.to_owned());
+}
+
+/// Resolve the ghost model handle on every successful resource load.
+pub fn model_baking_completed(host: &dyn ClientHost) {
+    let Ok(id) = Identifier::parse(PREVIEW_MODEL) else {
+        return;
+    };
+    let model = host.render_assets().model(&id).ok();
+    preview_cache()
+        .lock()
+        .expect("the preview cache lock is held for one load")
+        .model = model;
+}
+
+/// Once every client tick: rebuild the ghost cell list from the client's own held gadget
+/// component, so the read-only render hook can draw it without a player host.
+pub fn client_tick_post(host: &dyn ClientHost) {
+    let cells = client_preview_cells(host).unwrap_or_default();
+    preview_cache()
+        .lock()
+        .expect("the preview cache lock is held for one tick")
+        .cells = cells;
+}
+
+/// Draw the planned cells as green-tinted ghost cubes after translucent blocks.
+pub fn render_level_stage(_host: &dyn ClientHost, event: &mut RenderLevelStageEvent<'_>) {
+    if event.stage != RenderLevelStage::AfterTranslucentBlocks {
+        return;
+    }
+    let cache = preview_cache()
+        .lock()
+        .expect("the preview cache lock is held for one frame");
+    let Some(model) = cache.model else {
+        return;
+    };
+    let instances: Vec<mod_api::ModelInstance> = cache
+        .cells
+        .iter()
+        .map(|cell| {
+            mod_api::ModelInstance::at(
+                [cell[0] as f64, cell[1] as f64, cell[2] as f64],
+                PREVIEW_TINT,
+            )
+        })
+        .collect();
+    if !instances.is_empty() {
+        let _ = event.draw.draw_model_instances(model, &instances);
+    }
+}
+
+// --- The Template Manager (the machines slice) ---
 
 use mod_api::{
     BlockEntityEvent, BlockEntityPart, BlockEntityRef, BlockPart, CanPlaceItemEvent, Compound,

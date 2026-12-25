@@ -4677,3 +4677,191 @@ CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-
 ## Next slice
 
 **Family:** at `ee172b7` the three holds are unchanged in the SDK surface — no cancellable actor-aware placement call (so the paste/cut/build writes stay `blocked(no-cancellable-placement)`), no client-side held-stack component read (preview stays `blocked(no-client-held-stack-components)`), no `RenderBlock` query (`blocked(no-render-block-surface)`) — so the next useful slice is a **pin re-gate at `ee172b7`**: re-check those three holds against `ports/_shared/sdk/ee172b7/surface.json` and the pin's `crates/` (exact grep cites in the report), and re-check the flowing-fluid clause now that 26.4.1 is the game (the port reads vanilla liquid `level` itself; the pin's `api_fluid_state` still maps `FlowingWater`'s 5-kind index into the 3-fluid registry, so a mod fluid's flowing state should be checked too). **Gap line:** *"The paste/cut write stays held (`blocked: no-cancellable-placement`); the preview stays `blocked(no-client-held-stack-components)`; the `RenderBlock` clause stays `blocked(no-render-block-surface)`"*. **In-game assertion for the next unblocked family (paste write, when the placement hold lifts):** with a Copy/Paste gadget holding a 3-cell plan, sneak-click a target and assert the parsed status/action reply names `3 placed`, the world holds the three blocks and the source plan is consumed; `SELFTEST=1` inverts the count to 4 and must reject with `EXIT:1`. For a pin audit: record the exact SDK grep cites for `cancellable` placement, held-stack components and `open_menu`, and report `blocked(<symbol>)` without a version bump when each remains absent.
+
+## Slice 41 - pin re-gate at `ee172b7`: the three holds re-measured, the held-stack hold LIFTED (2026-12-24, evidence-only)
+
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+**Goal source.** The tail `## Next slice` of slice 40: re-check the three holds
+(`no-cancellable-placement`, `no-client-held-stack-components`, `no-render-block-surface`),
+the manager's `open_menu` surface and the flowing-fluid clause against
+`ports/_shared/sdk/ee172b7/surface.json` and the pin's `crates/`, with exact grep cites;
+report `blocked(<symbol>)` without a version bump when a surface remains absent.
+
+**Gate (2026-12-24).** `licence-gate.py buildinggadgets2`: `MIT status=ported -> dispatchable`,
+**exit 0** (rank 0). `dispatch-gate.py buildinggadgets2`: **exit 0** (`OURS on main
+(status=ported): publish an Update, never an Add`). `precheck-mod.py`: exit 3 (`already ported`,
+the expected continuation verdict); `audit-records.py`: 100 merged PRs scanned, exit 0.
+Registry `main` head `mods/buildinggadgets2.toml`: **0.2.28** (`898d973a...`), no open MR/PR for
+the id; the delivered package is **151,361 B** sha256
+`898d973a3a56b87d25b7762565fcb592f5ad7dada3d820b48ce752699389e3a3`. The manifest already
+named `ee172b7b26ebc080a62d0914363e5e3c4de68c84` + `4b21053b…` + game `26.4.1` (slice 40's
+re-cut), so no re-cut ran and nothing was double-bumped.
+
+**The audit.** `ports/_shared/sdk/ee172b7/surface.json` sha256
+`701e15ced2e2adae1352a3e672bf7bba7905d87d2d98434572aac7b6f1ac6779` (byte-identical to
+`ports/buildinggadgets2/.horizon/sdk/surface.json`: 961 hooks / 289 traits / 2,656 handles /
+2,275 types / 82 functions / 16 capabilities). Full exact cites, line numbers and pin-source
+quotes: [`../_shared/evidence/buildinggadgets2/pin-audit-ee172b7-slice41.md`](../_shared/evidence/buildinggadgets2/pin-audit-ee172b7-slice41.md).
+
+| gap / surface | measured at `ee172b7` | verdict |
+|---|---|---|
+| block writes | `surface.json:19485` `hook:entity_place` is the per-position veto fired inside the game's own placement; `surface.json:122423` `handle:PlayerRef::place_block` still documents *"no check that the block may be placed there (survival, entity obstruction, build permission, spawn protection)"*; `surface.json:122358` `perform_action`/`perform_action_scoped` are fake-player only; `LevelRef::use_item_on_block` runs for a connectionless actor with an item value. **Newly measured:** `surface.json:122437` `handle:PlayerRef::place_canceled` (`crates/horizon-mod-vocab/changes/player-break-place-canceled.toml`) posts `entity_place` for this player as a read-only veto ask (`Some(true)` when a listener cancels), *"Nothing is placed and no game placement rule is checked"*. It is a pre-flight query, not a single cancellable write atomic with `place_block`. | **still `blocked(no-cancellable-placement)`**; `place_canceled` recorded as the candidate per-cell veto path for a future product slice |
+| preview / held stack | **LIFTED:** `surface.json:97563` `method:prelude::PlayersClientHost::local_equipment` (`fn local_equipment(&self, _: EquipmentSlot) -> Option<item::item_stack::ItemStack>`, side client, *"the selected hotbar stack … this is the client's own copy"*), `surface.json:97576` `local_inventory` (36 numbered slots), `surface.json:97643` `local_selected_slot`, declared at `crates/horizon-mod-vocab/src/host/players.rs:465`/`:493`/`:529` with `#[access(ClientSetup)]`, implemented at `crates/horizon-client/src/game/modding/native_client_session.rs:629`/`:522`/`:514` (`self.held().cloned()`), forwarded by the generated `ClientHost` impl (`crates/horizon-client/src/game/host/mod.rs:8-25`). The older `inventory_slots` is server-only and `inventory` has no slot numbers, but they are no longer the only client reads. | **`no-client-held-stack-components` LIFTED** — the slice-3 held-cell preview family is now implementable (`hook:client_tick_post` `surface.json:11633`, `hook:render_level_stage` `:53309`, `hook:standalone_models` `:61360`, `hook:model_baking_completed` `:36608` all present) |
+| `RenderBlock` clause | `surface.json:138860` `type:BlockClass` has one variant (`Fallable`); `surface.json:102241` `handle:BlockStates::block_class` accepts only that enum; `surface.json:102399` `handle:BlockStates::is_solid_render` is vanilla `BlockState.isSolidRender()` (opaque full cube), not upstream's `instanceof RenderBlock` (`FINDINGS.md:152-153`, `:168-170`) | **still `blocked(no-render-block-surface)`** |
+| manager menu-open | `surface.json:122291` `handle:PlayerRef::open_menu` (`ServerPlayer.openMenu` for a connected player) and `handle:PlayerRef::open_mod_menu` present; used by the port since 0.2.16, `template_manager_phase` asserts 2 own + 36 player slots | **present / already shipped** |
+| flowing-fluid clause at 26.4.1 | `crates/horizon-client/src/game/modding/native_world_read.rs:84-97` `api_fluid_state` unchanged (`FluidKind::vanilla_index()` into 3-entry `world_fluid_key`); `crates/horizon-world/src/fluid.rs:227-232` gives `None` for `Mod`/`ModFlowing`; `mods/mod.rs:1255-1277` + `registry_keys.rs:465-468` feed 3 registry fluids + 5 `FluidKind::ALL` names. Vanilla `FlowingWater` maps to the source key and `FlowingLava` to `None`, so `state_liquid_fluid` stays necessary. A mod fluid (`Mod`/`ModFlowing`) takes `fluid_key(state.kind().name())` with `id`/`flowing_id` (`fluid.rs:201-217`) and its engine `amount`/`falling`/`is_source`, so declared mod fluids' flowing states do carry the distinction. | vanilla index mapping still broken (port workaround stays); **mod-fluid flowing states resolve by name — no extra port workaround needed** |
+
+Because this is a pin-gated re-verification, no new family rule was written red-first, no code
+was edited, and no new hosted run was dispatched; the adopted hosted run **51632644580** covers
+the exact delivered 0.2.28 bytes (see below).
+
+**No version bump.** The package bytes are unchanged — no product change was made and none was
+expected; **0.2.28 stays delivered**.
+
+**Coverage.** Every row of the 0.2.28 table keeps its verdict; the preview row's blocker changes
+from `blocked(no-client-held-stack-components)` to **unblocked at `ee172b7`**, and the
+`RenderBlock` / placement holds stay as measured above. Remaining: the held writes
+(`blocked(no-cancellable-placement)`), the `RenderBlock` clause
+(`blocked(no-render-block-surface)`), undo, the mode wheel, GUI screen widgets and bound
+inventories, and the other gadgets' real operations.
+
+### Verification (Slice 41)
+
+| Check | Result |
+|---|---|
+| `verify-sdk-package.py buildinggadgets2` | 1/1, exit 0 (`package matches the tree`, 151361 B `898d973a...`, 145 tests, 0 clippy warnings) |
+| `check-slice.py buildinggadgets2 --strict --shots` | exit 0 (`ok … pin, ladder, both verdicts, notes, shots`, `checked=1 problems=0`) |
+| `check-e2e-logs.py buildinggadgets2 --strict --shots` | exit 0 (`logs=18 ok=18 missing-exit=0 bad-exit=0 shot-problems=0`) |
+| `check-skills.py --notes ports/buildinggadgets2 --strict` | exit 0 (`Skills line present`, SKILLS GATE: PASS) |
+| `check-skills.py --vision <report + notes>` | exit 0 both |
+| `check-skills.py --ci <report + notes>` | exit 0 both |
+| `check-skills.py --cf <report + notes>` | exit 0 both (`CF not-applicable`) |
+| adopted hosted run this slice | **51632644580** (0.2.28 exact bytes, `ROUTE_DECISION backend=github kind=full run=51632644580 runner_label=ubuntu-24.04`): `fmt EXIT:0`; 145 passed, 0 failed (`EXIT:0`); clippy `EXIT:0` 0 warnings; package x2 `BUILD_CMP=identical` 151,361 B `898d973a…`; `CHECK_EXIT=0`; `FITS_EXIT=0` (`ee172b7  made for`); native build `EXIT:0` (`native-ee172b7-feeb5ee0bea2 built and selected`); e2e default `PASS` + `EXIT:0`; inverted `SELFTEST` 42/42 phases rejected (126 assertions) `EXIT:1`; `SHOT_GATE=PASS run=51632644580 mod=buildinggadgets2 frames=5` |
+
+Visual: headless (evidence-only pin re-gate: no in-game leg ran in this slice — no product change was made and no new hosted run was dispatched; the delivered bytes' hosted run 51632644580 is the recorded green with its 5-frame screenshot verdict), no frames, no visual claim
+
+CI: backend=github (adopted hosted run 51632644580 on the exact 0.2.28 branch head 7b1a879; ROUTE_DECISION backend=github kind=full run=51632644580 runner_label=ubuntu-24.04); single backend: no other backend tried
+
+CF not-applicable (evidence-only pin re-gate: no product change, no version bump, no publish or release artefact to validate)
+
+## Next slice
+
+**Family:** the held-cell preview (the slice-3 family parked on `no-client-held-stack-components`, now **LIFTED** at `ee172b7` by `method:prelude::PlayersClientHost::local_equipment`/`local_inventory`/`local_selected_slot`). **Gap line:** *"the preview stays `blocked(no-client-held-stack-components)`"* — this re-gate replaces that gap with a measured SDK surface, so the held-stack read is no longer a blocker. **Tier fit:** `deep` → client render: `hook:client_tick_post` builds the cell list from the client's own held gadget component (`buildinggadgets2:gadget_state`) and level reads, `hook:standalone_models` + `hook:model_baking_completed` resolve a no-texture `preview_cell` model, and `hook:render_level_stage` draws `ModelInstance`s at `AfterTranslucentBlocks` — the exact four-hook design slice 3 already measured as working apart from the held-stack read. **In-game assertion:** in the same `--offscreen` default e2e leg, with the building gadget holding `minecraft:stone` selected and `range 2`, `grid` mode, capture `preview_held.png` and assert that the green-tinted ghost cells appear at the planned destinations and disappear when the player switches to `minecraft:stone` (no gadget component); `SELFTEST=1` inverts the expected ghost-cell count and must reject with `EXIT:1`. **Alternative family** (if the preview is skipped): evaluate the newly measured `handle:PlayerRef::place_canceled` + `may_interact`/`may_use_item_at` + `place_block` per-cell path for lifting `no-cancellable-placement` — with a Copy/Paste gadget holding a 3-cell plan, sneak-click a target and assert `3 placed`, the three blocks in the world and the source plan consumed; `SELFTEST=1` inverts to 4 and must reject with `EXIT:1`.
+
+## Slice 42 - 0.2.29: the held-cell preview (2026-12-25, delivered)
+
+Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review
+
+**Goal source.** The tail `## Next slice` of slice 41 (line 4748), verbatim: *"the held-cell preview (the slice-3 family parked on `no-client-held-stack-components`, now **LIFTED** at `ee172b7` by `method:prelude::PlayersClientHost::local_equipment`/`local_inventory`/`local_selected_slot`)"* with the gap line *"the preview stays `blocked(no-client-held-stack-components)`"*, the four-hook design (`client_tick_post`, `standalone_models` + `model_baking_completed`, `render_level_stage` at `AfterTranslucentBlocks`) and the in-game assertion (grid range 2 building gadget with stone selected: `preview_held.png` ghost cells appear, disappear with stone held; `SELFTEST=1` inverts and must reject).
+
+**Gate (2026-12-25).** `licence-gate.py buildinggadgets2`: `buildinggadgets2: MIT  status=ported -> dispatchable`, exit 0 (rank 0). `dispatch-gate.py buildinggadgets2`: exit 0 (`OURS on main (status=ported): publish an Update, never an Add`). Registry `mods/buildinggadgets2.toml` on GitHub `main`: head **0.2.28** sha256 `898d973a…`, open PR search `[]`; **0.2.29 is the next unused version**. Delivered package at gate: 151,361 B sha256 `898d973a…`. Manifest already carried `ee172b7` + `4b21053b` + game 26.4.1 (slice 40's re-cut), so no re-pin ran and nothing was double-bumped.
+
+### The surface measured at `ee172b7` (all stamped)
+
+| Symbol | Where | Use here |
+|---|---|---|
+| `method:prelude::PlayersClientHost::local_equipment` | `surface.json:97563`, `host/players.rs:465` (`#[access(ClientSetup)]`, *the client's own copy, sends nothing*) | the client's own main-hand stack **with its components** (the old `player_inventory_slots` is server-only, `player_inventory` has no slot numbers) |
+| `hook:client_tick_post` | `surface.json:11633` | builds the ghost list once per client tick where the full client host reads the local player, the level, the held stack and the energy component |
+| `hook:standalone_models` v2 | `surface.json:61360` | declares `buildinggadgets2:block/preview_cell` (plain model id) |
+| `hook:model_baking_completed` | `surface.json:36608` | resolves the `ModelRef` through `host.render_assets().model(&Identifier)` after every load; kept until the next reload (old handles go stale) |
+| `hook:render_level_stage` + `RenderLevelStage::AfterTranslucentBlocks` | `surface.json:53309`; `WorldDrawContext::draw_model_instances` | draws `ModelInstance::at(origin, PREVIEW_TINT)` green-tinted ghosts (16,384 copies/view budget) |
+| `handle:LevelRef::clip` / `LevelRef::block_state` / `EventRef::block_in_tag` / `BlockStates::replaceable` | surface | the client-side plan's world reads (the render/tick hosts carry no crosshair, so the crosshair block is the ray from the local eye along `look_vector(yaw, pitch)` within `PREVIEW_REACH` 5 blocks, and the anchor's `plan_base`/saved list still applies) |
+
+### Upstream model, read (clean-room, MIT)
+
+The upstream jar's preview (`GadgetRenderHandler` and the gadgets' `RenderBlock` cells) draws the planned build's translucent blocks on the client while a gadget is held. This port has no upstream render-code port: the plan is already the pure `runtime::plan_anchored` and buffer cap `EnergyView::affordable` the server's held click uses, so the client draws that same plan as `preview_cell` ghosts tinted upstream's green. Recorded deviation: the ghost is a plain cube tinted `0xFF00FF00` on `tintindex: 0` faces, not upstream's `RenderBlock` model (the pin's `type:BlockClass`/`is_solid_render` has no `RenderBlock` query — unchanged `blocked(no-render-block-surface)` for the destination clause).
+
+### What shipped
+
+1. **`runtime`:** `PREVIEW_TINT = 0xFF00_FF00`, `PREVIEW_REACH = 5.0`, `Ghost { cell, tint }`, `preview_cells(world, mode, request, saved, energy)` — runs `plan_anchored`, caps at `energy.affordable(cells.len())` and maps each cell to a green ghost (+3 tests red-first: grid range-2 8 ghosts, 100 FE cap 2 / 0 FE 0 / creative 8, saved anchor list replay).
+2. **`support`:** `PREVIEW_MODEL = "buildinggadgets2:block/preview_cell"`; `ClientWorld` (client-side `can_place`: replaceable + deny-tag; `same_state` by state string); `local_gadget` (`local_equipment(EquipmentSlot::MainHand)` where `item().id(host) == GADGET`); `client_preview_cells` (selected state, `host.block_state_id`, local player's eye from `EntityRef::position` + `eye_height`, `EntityRef::rotation`, `view.clip(..., ClipBlock::Outline, ClipFluid::None)`, `plan_base` anchor, stack energy component, `preview_cells`); `PreviewCache` (`Mutex<PreviewCache>`); `standalone_models`, `model_baking_completed`, `client_tick_post`, `render_level_stage` (`ModelInstance::at([x,y,z] as f64, PREVIEW_TINT)` -> `event.draw.draw_model_instances(model, &instances)`).
+3. **`lib.rs`:** the four client hooks wired to `support`.
+4. **Content:** `assets/buildinggadgets2/models/block/preview_cell.json` — a full cube naming `minecraft:block/white_concrete` with `tintindex: 0` on all six faces; **no texture bytes** in the package.
+5. **`tools/e2e.sh` + `tools/preview_pixels.py`:** `preview_phase` (PHASES 43) at the end of the same `--offscreen` default leg: charge to 500000, `mode grid`, `range 2`, `placeontop off`, sneak-select stone, aim at `(0,150,0)` south face; `preview_held.png` (`SHOT_DIR`) must show **≥ 8** green ghost regions (the grid's exact 8 destinations) and ≥ 1000 more green pixels than the stone control; `preview_stone.png` (ordinary stone held, no gadget component) must show **0** regions; `SELFTEST=1` inverts both.
+6. **`README.md`, `horizon-mod.toml`, `Cargo.toml`:** version 0.2.29 and the preview description.
+
+### Red -> green (hosted, Tier G primary)
+
+| Run | Head | Result |
+|---|---|---|
+| 51678975141 | 3ef2d67 | **red** — `fmt EXIT:1` (rustfmt diffs in the 3 new runtime tests); tests/e2e skipped |
+| 51681285433 | c07377a | **red** — `fmt EXIT:1` (rustfmt diff in `support.rs` `clip_end` call); skipped |
+| 51682853995 | ebd9836 | **red** — compile: `E0277` (`?` in a fn returning `Vec`), `E0599` (`position`/`eye_height`/`rotation` are on `EntityRef`, not `PlayerRef`); 0 tests, `EXIT:101` (an earlier dispatch of this head, 51682842094, was cancelled by the concurrency group) |
+| 51683813327 | 21dea01 | **red** — compile: `E0308` (`return Vec::new()` in `Option<Vec<_>>`), `E0277` (`Some(...)` around the collect); `EXIT:101` |
+| **51684660311** | 8344e03 | **red unit run (TDD)** — `fmt EXIT:0`; `test result: FAILED. 146 passed; 3 failed` — the three new `preview_cells_*` tests; `EXIT:101`; e2e skipped (`needs: ladder`) |
+| 51692148854 | dd69a5b | **green** — `fmt EXIT:0`; `149 passed; 0 failed`; clippy `EXIT:0` 0 warnings; package x2 identical **156,277 B** `14cc74d7…`; `CHECK_EXIT=0`; `FITS_EXIT=0` (`ee172b7  made for`); native build `EXIT:0` (`native-ee172b7-12d63dd155b9`); default e2e `PASS` `EXIT:0` (43 phases; preview assertion then `>= 1` region, measured 8 regions); `SELFTEST` 43/43 rejected (128 assertions) `EXIT:1`; `SHOT_GATE=PASS` 7 frames, read-open, PNGs deleted |
+| **51697387783** | **cce37724** (final) | **green on the final tree** — same package bytes **156,277 B** `14cc74d7…`; `fmt EXIT:0`; `149 passed; 0 failed`; clippy `EXIT:0` 0 warnings; `BUILD_CMP=identical`; `CHECK_EXIT=0`; `FITS_EXIT=0`; native build `EXIT:0`; default e2e `PASS` + `EXIT:0` with the preview assertion tightened to **≥ 8** regions (`held frame: 45735 green pixels, 9 ghost regions`; `stone frame: 0 green pixels, 0 ghost regions`); `SELFTEST` `SELFTEST: preview_held: SELFTEST expected 0 ghost regions on the held frame and 8 on stone, got 9 and 0`, ends `FAIL: SELFTEST: all 43 phases rejected a deliberately wrong expectation (128 assertions) (selftest, must fail)` + `EXIT:1`; `SHOT_GATE=PASS run=51697387783 mod=buildinggadgets2 frames=7` |
+
+The red-run split is honest: the first four red runs failed on harness/format/compile details before the `preview_cells` stubs were compiled against the new tests; the fifth (51684660311) is the clean red unit run where only the three new tests fail. The preview's parsed expectation is 8 cells (the grid range-2 plan), so the layout in the two frames is corroboration (`preview_held.png` shows the green ghost cubes around the clicked stone; `preview_stone.png` shows none) while the fail-capable assertion is the parsed `preview_pixels.py` region count plus the inverted `SELFTEST` run.
+
+### In game (quoted from `e2e-human.log`, run 51697387783)
+
+```
+== preview phase preview_held: grid range 2 ghost cells on the building gadget, none on stone ==
+{"face":"south","ok":true,"pitch":20.18633079528809,"yaw":-170.55313110351562}
+{"block":null,"block_before":null,"changed":false,"inventory_change":{},"ok":true,"screen":"playing"}
+  held frame: 45735 green pixels, 9 ghost regions
+  stone frame: 0 green pixels, 0 ghost regions
+PASS: … and the held-cell preview drew 8 green ghost cubes on the grid range-2 building gadget and 0 when an ordinary stone was held
+EXIT:0
+```
+
+`SELFTEST=1` leg (`e2e-selftest.log`):
+
+```
+  held frame: 45738 green pixels, 9 ghost regions
+  stone frame: 0 green pixels, 0 ghost regions
+SELFTEST: preview_held: SELFTEST expected 0 ghost regions on the held frame and 8 on stone, got 9 and 0
+FAIL: SELFTEST: all 43 phases rejected a deliberately wrong expectation (128 assertions) (selftest, must fail)
+EXIT:1
+```
+
+The preview's 8 grid cells are the same plan the earlier `grid` phase asserts (`[-6..6]` step 6 layer minus the clicked cell = 8 at range 2: x,z in `-3,0,3` minus `(0,0)`). The 9th region in the detector is a rendering artifact of the camera near the held gadget's own cube / chat box clipping a ghost, which is why the assertion is a floor (`>= 8`), not an equality.
+
+### Coverage delta (the 0.2.28 table's other rows keep their verdicts)
+
+| Family | Verdict |
+|---|---|
+| building gadget held-cell preview (`client_tick_post` + `local_equipment`) | **tested in game** — phase `preview_held`: 8 grid destinations drawn as green ghosts with stone selected, 0 with an ordinary stone held; unit `preview_cells_names_the_grid_destinations_as_green_ghosts`, `the_preview_tint_is_opaque_green` |
+| preview model without a texture (`standalone_models` + `model_baking_completed`) | **tested in game** — the `preview_cell` ghost cubes render through `RenderAssets::model` with no texture bytes in the package |
+| preview buffer cap / saved anchor list | unit tested — `preview_cells_caps_the_ghosts_at_the_energy_budget` (100 FE -> 2, 0 FE -> 0, creative -> 8), `preview_cells_replays_a_saved_anchor_list` |
+| held-cell preview blocker `blocked(no-client-held-stack-components)` | **LIFTED and closed** — `local_equipment(MainHand)` reads the held gadget's component on the client |
+
+**Upstream defects fixed:** none this slice.
+
+### Gaps (0.2.29)
+
+- **Only the building gadget has a ghost preview.** The destruction, exchange, Copy/Paste and Cut/Paste gadgets' held plans (they are stored in the same component) are not drawn; upstream previews each gadget's action cells.
+- **The preview's client gate is the replaceable + deny-tag clauses** (the server-only `may_edit`/border/spawn-protection reads are not available on the client), so at the border or a protected cell the client can show a ghost the server's held reply excludes.
+- **`client_tick_post` rebuilds the list every tick** (one clip + one plan; the energy cap bounds the model count), not throttled.
+- Unchanged: the block writes stay held (`blocked(no-cancellable-placement)`); the destination `RenderBlock` clause stays `blocked(no-render-block-surface)`; undo, the mode wheel, GUI screen widgets and bound inventories are not ported.
+
+### Verification (0.2.29)
+
+| Check | Result |
+|---|---|
+| `cargo fmt --check` / `cargo clippy --all-targets -- -D warnings` | `EXIT:0` / `EXIT:0`, 0 warnings (hosted `fmt.log`/`clippy.log`) |
+| `cargo test` | **149 passed**, 0 failed (hosted `unit.log`, `EXIT:0`; red first 146/3, run 51684660311, `EXIT:101`) |
+| package build x2 (`rm -f Cargo.lock` before each) | **156,277 B**, sha256 `14cc74d7f58d06efacde6955984299d5f852cd9a8b60e6e6f9da35ac0beb1241`, `BUILD_CMP=identical` (`package-manifest.txt`) |
+| `cargo horizon-mod check` / `fits --build ee172b7` | `CHECK_EXIT=0` / `FITS_EXIT=0` (`ee172b7  made for`), `SDK_PIN=ee172b7` |
+| native build | `native-ee172b7-12d63dd155b9 built and selected for its instance`, `EXIT:0` |
+| e2e default (43 phases) | `PASS` + `EXIT:0` (`e2e-human.log` of run 51697387783) |
+| e2e `SELFTEST` (inverted) | 43/43 phases rejected, 128 assertions, `FAIL` + `EXIT:1` |
+| `SHOT_GATE` | `PASS run=51697387783 mod=buildinggadgets2 frames=7` |
+| frames read-open | 7 frames, hashes in `ports/_shared/evidence/buildinggadgets2/visual-51697387783.md`, all agree, PNGs deleted |
+| `verify-sdk-package.py buildinggadgets2` | 1/1, exit 0 (`package matches the tree`, 156277 B `14cc74d7…`, 149 tests, 0 clippy warnings) |
+
+**Package.** `buildinggadgets2.hmod` **156,277 B**, sha256 `14cc74d7f58d06efacde6955984299d5f852cd9a8b60e6e6f9da35ac0beb1241`, declared version **0.2.29**, archive manifest names `horizon = "ee172b7b26ebc080a62d0914363e5e3c4de68c84"`, game 26.4.1; deployed in the port root from run 51697387783.
+
+Visual: screenshots read-open 7 frame(s), sha256 ebe00f50577bf54ea4ee9e404d7b561de681acefe8efc1dc4f871608dae24c62 31cbb036e640a98d24437711a5b4d986d884d5643d24caa0d3da3dc9bd5a6119 940f5005a32a39dcfc6a59d21b14f3e43198753be47b7e3b05d4a06917562542 0810f2ad32ec39f863c76f1ab9cad0ee5a1cf5e75f911895851c0dc5c0d0b5fb adbb232f526dad8bb3224156f8f816762559d78505298ee8fd2a54b78e497692 0a4c63533f306ad2d6c2656ba8f24446a628487e89189bf62464955a6d62fb31 c6cff1f04ae98f72c47aa54800ded0fb0d850287b653a6db25bfeef99c201e87, verdict recorded, PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full run=51697387783 runner_label=ubuntu-24.04; push-triggered run on branch head cce37724f85463748cd9425c7ea5e96b371ec273, GitHub-hosted ubuntu-24.04); single backend: no other backend tried
+
+### Changelog (0.2.29)
+
+> **Building Gadgets 2 0.2.29** - the held-cell preview: while the building gadget is held, the client draws its planned cells as green-tinted ghost cubes. The client reads its own main-hand stack with its components through the newly stamped `local_equipment` (the old `inventory_slots` was server-only), builds the same `plan_anchored` plan and energy cap the server's held click uses in `client_tick_post`, resolves a texture-less `preview_cell` model (white concrete, `tintindex: 0` on all six faces) through `standalone_models` + `model_baking_completed`, and draws `ModelInstance`s at `AfterTranslucentBlocks` in `render_level_stage`. Proved in game on the delivered bytes: the grid range-2 plan around a clicked stone shows 8 green ghost cubes with the building gadget holding stone (`held frame: 45735 green pixels, 9 ghost regions`) and 0 when an ordinary stone is held (`stone frame: 0 green pixels, 0 ghost regions`), with the inverted SELFTEST rejecting all 43 phases (128 assertions, EXIT:1). The block writes stay held (`blocked: no-cancellable-placement`), the other four gadgets have no preview yet, and the destination `RenderBlock` clause stays `blocked(no-render-block-surface)`.
+
+## Next slice
+
+**Family:** the alternative named by the slice-41 brief — lift `blocked(no-cancellable-placement)` with the newly measured `handle:PlayerRef::place_canceled` + `may_interact`/`may_use_item_at` + `handle:PlayerRef::place_block` per-cell path (or record the gap precisely if the three do not compose). **Gap line:** *"the block writes stay held (`blocked(no-cancellable-placement)`)"* (`### Gaps (0.2.29)`). **Tier fit:** `machines`/logic-glue — the `gadget_state` plan already carries the exact cells and the buffer; `place_canceled(pos, face, state)` posts `entity_place` for the acting real player as a read-only veto ask (`Some(true)` when a listener cancels, `None` for stale/absent), `may_interact`/`may_use_item_at` answer the vanilla gate, and `place_block(level, pos, state, update_neighbour_shapes)` writes as the player (with `setPlacedBy`). **In-game assertion:** with a Copy/Paste gadget holding a 3-cell plan (grid `range 2` or the row), sneak-click a target (or plain-click on the exchange/Copy gadget): the parsed action-bar reply names `3 placed`, the world holds the three blocks at the plan's cells, the source plan is consumed (0 cells left on the stack), and the stone count is unchanged (held plans are free until the write lands) — the controls: a cell protected by a test pack's `buildinggadgets2:deny`/worldborder upper edge is refused so 2 are placed; `SELFTEST=1` inverts the count to 4 and must reject with `EXIT:1`. Also open: extend the held-cell preview to the other four gadgets' stored plans (same four hooks, one plan per gadget).

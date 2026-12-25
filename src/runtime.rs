@@ -1421,6 +1421,44 @@ pub fn held_reply(allowed: usize, planned: usize, energy: EnergyView) -> String 
     )
 }
 
+/// The ghost cube's `0xAARRGGBB` tint, upstream's green build preview.
+pub const PREVIEW_TINT: u32 = 0xFF00_FF00;
+
+/// The client's crosshair reach for the held-cell preview (vanilla's 5 blocks).
+pub const PREVIEW_REACH: f64 = 5.0;
+
+/// One translucent ghost cube the client draws at a planned destination.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ghost {
+    /// The block position the ghost occupies.
+    pub cell: [i32; 3],
+    /// The `0xAARRGGBB` tint applied to the model's tinted faces.
+    pub tint: u32,
+}
+
+/// The client-side held-cell preview: the cells a click would build under `mode`, `request`,
+/// `saved` and `energy`, as tinted ghosts. It uses the same world plan and buffer cap as the
+/// server's held click, so the preview never shows a cell the server would refuse to count.
+#[must_use]
+pub fn preview_cells(
+    world: &mut impl World,
+    mode: Mode,
+    request: &BuildRequest,
+    saved: Option<&[[i32; 3]]>,
+    energy: EnergyView,
+) -> Vec<Ghost> {
+    let cells = plan_anchored(world, mode, request, saved);
+    let allowed = energy.affordable(cells.len());
+    cells
+        .into_iter()
+        .take(allowed)
+        .map(|cell| Ghost {
+            cell,
+            tint: PREVIEW_TINT,
+        })
+        .collect()
+}
+
 /// `BuildToMe.collectWorld`: every cell between the clicked block and the player
 /// along the clicked face's axis, the clicked block and the player's own cell
 /// excluded.
@@ -5607,6 +5645,85 @@ mod tests {
         assert_eq!(
             gadget_tooltip(0, 2_000_000, Details::Shown),
             [(TooltipLine::Energy, "Energy: 0/2,000,000".to_owned())]
+        );
+    }
+
+    #[test]
+    fn the_preview_tint_is_opaque_green() {
+        assert_eq!(PREVIEW_TINT, 0xFF00_FF00);
+    }
+
+    #[test]
+    fn preview_cells_names_the_grid_destinations_as_green_ghosts() {
+        let mut world = TestWorld::new();
+        world.block(clicked());
+        let req = request(south(), north(), false, 2);
+        let expected = mode_cells(Mode::Grid, south(), false, 2);
+        assert_eq!(expected.len(), 8, "grid range 2 has 8 destinations");
+        assert_eq!(
+            preview_cells(&mut world, Mode::Grid, &req, None, full_energy()),
+            expected
+                .into_iter()
+                .map(|cell| Ghost {
+                    cell,
+                    tint: PREVIEW_TINT,
+                })
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn preview_cells_caps_the_ghosts_at_the_energy_budget() {
+        let mut world = TestWorld::new();
+        world.block(clicked());
+        let req = request(south(), north(), false, 2);
+        assert_eq!(
+            preview_cells(
+                &mut world,
+                Mode::Grid,
+                &req,
+                None,
+                EnergyView::new(100, false)
+            )
+            .len(),
+            2
+        );
+        assert_eq!(
+            preview_cells(
+                &mut world,
+                Mode::Grid,
+                &req,
+                None,
+                EnergyView::new(0, false)
+            )
+            .len(),
+            0
+        );
+        assert_eq!(
+            preview_cells(&mut world, Mode::Grid, &req, None, EnergyView::new(0, true)).len(),
+            8
+        );
+    }
+
+    #[test]
+    fn preview_cells_replays_a_saved_anchor_list() {
+        let mut world = TestWorld::new();
+        let saved = [[0, 100, -2], [0, 100, -1], [0, 100, 0]];
+        assert_eq!(
+            preview_cells(
+                &mut world,
+                Mode::HorizontalRow,
+                &request(south(), north(), false, 2),
+                Some(&saved),
+                full_energy()
+            ),
+            saved
+                .into_iter()
+                .map(|cell| Ghost {
+                    cell,
+                    tint: PREVIEW_TINT,
+                })
+                .collect::<Vec<_>>()
         );
     }
 }

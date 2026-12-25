@@ -1,11 +1,11 @@
-# Package receipt — buildinggadgets2 0.2.28
+# Package receipt — buildinggadgets2 0.2.29
 
 | field | value |
 |---|---|
-| version | `0.2.28` |
+| version | `0.2.29` |
 | file | `buildinggadgets2.hmod` |
-| bytes | 151,361 |
-| sha256 | `898d973a3a56b87d25b7762565fcb592f5ad7dada3d820b48ce752699389e3a3` |
+| bytes | 156,277 |
+| sha256 | `14cc74d7f58d06efacde6955984299d5f852cd9a8b60e6e6f9da35ac0beb1241` |
 | source | this tag — the tree here is the source that produced the archive |
 | game | 26.3 |
 | horizon | `ee172b7b26ebc080a62d0914363e5e3c4de68c84` |
