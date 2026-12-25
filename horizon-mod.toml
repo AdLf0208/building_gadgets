@@ -1,6 +1,6 @@
 id = "buildinggadgets2"
 name = "Building Gadgets 2"
-version = "0.2.28"
+version = "0.2.29"
 description = """A port of Building Gadgets 2 for Horizon. The building gadget's item, recipe, selection
 (sneak + right click stores the clicked block's state in the item's buildinggadgets2:gadget_state
 component) and all eight modes (build-to-me, vertical wall, vertical column, surface, horizontal

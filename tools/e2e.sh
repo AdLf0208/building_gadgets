@@ -191,7 +191,7 @@ CUT_TOOL=buildinggadgets2:gadget_cut_paste
 MANAGER=buildinggadgets2:template_manager
 TEMPLATE_ITEM=buildinggadgets2:template
 REDPRINT_ITEM=buildinggadgets2:redprint
-PHASES=42
+PHASES=43
 HELD="Building Gadget: held (blocked: no-cancellable-placement)"
 # A carried `buildinggadgets2:deny` member whose other selection clauses all pass, so only the
 # tag can refuse it: destroy speed 1.5 (> 0), no fluid, block item air.
@@ -2613,6 +2613,70 @@ tooltip_phase() {
     assert_tooltip_green "$name stone control" zero "$stone"
 }
 
+# The held-cell preview (the client render slice): the client's own held gadget component
+# gives the grid range-2 plan, drawn as green-tinted ghost cubes; an ordinary stone in the
+# main hand has no gadget component and shows none. Both frames come from the same default
+# leg, and SELFTEST inverts the expected ghost-region count.
+preview_phase() {
+    local name=preview_held shots=${SHOT_DIR:-$SCRATCH/shots}
+    # Grid range 2 around the clicked stone plans exactly 8 ghost destinations
+    # (x,z in -3,0,3 minus the clicked cell), so each visible ghost cube is one region.
+    local want_regions=${PREVIEW_WANT_REGIONS:-8} min_delta=${PREVIEW_MIN_DELTA:-1000}
+    local held_pixels held_regions stone_pixels stone_regions out reply
+
+    echo "== preview phase $name: grid range 2 ghost cells on the building gadget, none on stone =="
+    PHASE_REJECTED=0
+    mkdir -p "$shots"
+    reset_stage
+    ctl command "clear @s" >/dev/null
+    ctl command "xp set @s 0" >/dev/null
+    ctl wait 2
+    ctl give "$TOOL" 1 >/dev/null || fail "$name: the package did not provide $TOOL"
+    ctl wait 2
+    ctl select "$TOOL" >/dev/null || fail "$name: cannot select $TOOL"
+    ctl wait 2
+    reply=$(command_reply "/buildinggadgets2 energy 500000")
+    [ "$reply" = "Building Gadget energy set to 500000/500000" ] || fail "$name: charge reply '$reply'"
+    reply=$(set_mode grid)
+    [ "$reply" = "Building Gadget mode set to grid" ] || fail "$name: mode reply '$reply'"
+    reply=$(command_reply "/buildinggadgets2 range 2")
+    [ "$reply" = "Building Gadget range set to 2" ] || fail "$name: range reply '$reply'"
+    reply=$(set_place_on_top off)
+    [ "$reply" = "Building Gadget place-on-top off" ] || fail "$name: place-on-top reply '$reply'"
+    select_block
+    ctl wait 3
+    ctl look-at-block 0 150 0 south >/dev/null || fail "$name: cannot aim at the clicked block"
+    ctl wait 8
+    ctl screenshot "$shots/preview_held.png" >/dev/null || fail "$name: held screenshot failed"
+    out=$(python3 "$PORT/tools/preview_pixels.py" "$shots/preview_held.png")
+    read -r held_pixels held_regions <<<"$out"
+    echo "  held frame: $held_pixels green pixels, $held_regions ghost regions"
+
+    # Swap to an ordinary stone (no gadget component): the preview must disappear.
+    ctl command "clear @s" >/dev/null
+    ctl wait 2
+    ctl give minecraft:stone 1 >/dev/null
+    ctl wait 2
+    ctl select minecraft:stone >/dev/null || fail "$name: cannot select stone"
+    ctl wait 8
+    ctl screenshot "$shots/preview_stone.png" >/dev/null || fail "$name: stone screenshot failed"
+    out=$(python3 "$PORT/tools/preview_pixels.py" "$shots/preview_stone.png")
+    read -r stone_pixels stone_regions <<<"$out"
+    echo "  stone frame: $stone_pixels green pixels, $stone_regions ghost regions"
+
+    if [ "$SELFTEST" = 1 ]; then
+        [ "$held_regions" -lt "$want_regions" ] && [ "$stone_regions" -ge "$want_regions" ] \
+            || phase_fail "$name: SELFTEST expected 0 ghost regions on the held frame and $want_regions on stone, got $held_regions and $stone_regions"
+    else
+        [ "$held_regions" -ge "$want_regions" ] \
+            || phase_fail "$name: the held frame had $held_regions ghost regions, expected at least $want_regions"
+        [ "$held_pixels" -ge "$((stone_pixels + min_delta))" ] \
+            || phase_fail "$name: the held frame had $held_pixels green pixels vs $stone_pixels on stone (delta < $min_delta)"
+        [ "$stone_regions" -eq 0 ] \
+            || phase_fail "$name: the stone frame had $stone_regions ghost regions, expected 0"
+    fi
+}
+
 echo "== launch (survival world $WORLD; the package is installed in the instance) =="
 
 launch "$WORLD"
@@ -2853,6 +2917,9 @@ energy_phase
 # The gadget energy tooltip: the green energy line on a hovered gadget, none on stone.
 tooltip_phase
 
+# The held-cell preview: green ghost cubes from the client's own held gadget component.
+preview_phase
+
 
 if [ "$SELFTEST" = 1 ]; then
     [ "$REJECTED_PHASES" -ge "$PHASES" ] \
@@ -2861,4 +2928,4 @@ if [ "$SELFTEST" = 1 ]; then
     exit 1
 fi
 
-echo "PASS: all five carried recipes crafted one gadget each with their ingredients consumed (a missing lapis matched nothing in each); all 9 modes held the build with the exact upstream cell count, 0 blocks written and 0 stone spent; the world border's upper edge refused the cell exactly on it while allowing it one cell inside; the carried buildinggadgets2:deny tag refused a sneak click on minecraft:piston_head (leaving minecraft:stone selected) while its destination rule counted 8 cells with ordinary snow and 6 once the test world named snow in the tag; the selection stored upstream's cleaned state: a lit furnace kept facing=west and dropped lit=true, and a ripe wheat was stored as age=0; the destruction gadget's parsed status named 1 planned cell with a deny-tag piston head and a -1-destroy-speed bedrock beside the click, 3 with two ordinary stones there, 0 removed in both, with the RenderBlock line recorded blocked(no-render-block-surface); the exchange gadget's action bar and parsed status named the same 1-with-refusals / 3-with-stones pair with 0 placed and 0 removed, and its water rig planned 1 cell with fuzzy on (the clicked stone was excluded by the selection; a source counts, a flowing cell does not) and 2 once the flowing cell was refilled as a source, and a chest destination was refused by the block-entity clause (2 with a chest and a stone beside the click, the chest kept), its fuzzy setting planned the two stones with fuzzy off and only the planks with fuzzy on, and its affect-tiles setting refused the chest (1) until it was on (2); its saved anchor kept planning the 3 saved cells after the row was gone and another stone stood elsewhere, and clearing it planned the world's 2 again; the destruction gadget's anchor centred its plan on the saved block after the player moved and clicked a stone elsewhere (4) and returned to the world's 2 once cleared; the building gadget's saved 4-cell list planned over the filled row from another click and returned to the world's 0 after a clear; the copy/paste gadget (the jar's gadget_copy_paste id) collected 1 cell with a deny-tag piston head and a -1-destroy-speed bedrock beside the click, 3 with two ordinary stones there, both replies showing 0 placed and 0 removed, and its water rig collected 2 cells (a source counts, a flowing cell does not) and 3 once the flowing cell was refilled as a source; and the cut/paste gadget (the jar's gadget_cut_paste id) collected the same 1-with-refusals / 3-with-stones pair, both replies showing 0 placed and 0 removed, and its water rig read 2 cells then 3 the same way; and both collections then centred their saved anchor's layer instead of the click: with a 3-cell row at the anchor and one stone at the click, range 1, the anchored click collected 2 (only the anchor's x=0,1) while the cleared anchor collected the click's 1, for the copy and the cut gadget alike; the other four gadgets' buffers were registered with their own Config.powerConfig capacities: the exchange buffer allowed 0, 2 and 3 of the three-cell rig at 0, 200 and 500000 FE (100 FE a cell) and the Cut/Paste buffer 2 at 100 FE (50 a cell), both planning the whole rig from an empty buffer in creative; and the template manager's carried recipe crafted it, the block placed from opposite sides faced south and north, its two-slot container took the Copy/Paste gadget from a hopper while refusing stone and kept slot 1's paper, the loot table gave its block item, and breaking it returned the block and its contents (its menu opened: two own slots over the container read the hopper's copy gadget and paper, and the player's 36 below); and the manager's template command saved a Copy/Paste gadget's 3-cell plan onto paper as a template named rig (read back from the block's own Items), listed it, refused that template on a Cut/Paste gadget while a saved redprint loaded there, and refused a stone in slot 1"
+echo "PASS: all five carried recipes crafted one gadget each with their ingredients consumed (a missing lapis matched nothing in each); all 9 modes held the build with the exact upstream cell count, 0 blocks written and 0 stone spent; the world border's upper edge refused the cell exactly on it while allowing it one cell inside; the carried buildinggadgets2:deny tag refused a sneak click on minecraft:piston_head (leaving minecraft:stone selected) while its destination rule counted 8 cells with ordinary snow and 6 once the test world named snow in the tag; the selection stored upstream's cleaned state: a lit furnace kept facing=west and dropped lit=true, and a ripe wheat was stored as age=0; the destruction gadget's parsed status named 1 planned cell with a deny-tag piston head and a -1-destroy-speed bedrock beside the click, 3 with two ordinary stones there, 0 removed in both, with the RenderBlock line recorded blocked(no-render-block-surface); the exchange gadget's action bar and parsed status named the same 1-with-refusals / 3-with-stones pair with 0 placed and 0 removed, and its water rig planned 1 cell with fuzzy on (the clicked stone was excluded by the selection; a source counts, a flowing cell does not) and 2 once the flowing cell was refilled as a source, and a chest destination was refused by the block-entity clause (2 with a chest and a stone beside the click, the chest kept), its fuzzy setting planned the two stones with fuzzy off and only the planks with fuzzy on, and its affect-tiles setting refused the chest (1) until it was on (2); its saved anchor kept planning the 3 saved cells after the row was gone and another stone stood elsewhere, and clearing it planned the world's 2 again; the destruction gadget's anchor centred its plan on the saved block after the player moved and clicked a stone elsewhere (4) and returned to the world's 2 once cleared; the building gadget's saved 4-cell list planned over the filled row from another click and returned to the world's 0 after a clear; the copy/paste gadget (the jar's gadget_copy_paste id) collected 1 cell with a deny-tag piston head and a -1-destroy-speed bedrock beside the click, 3 with two ordinary stones there, both replies showing 0 placed and 0 removed, and its water rig collected 2 cells (a source counts, a flowing cell does not) and 3 once the flowing cell was refilled as a source; and the cut/paste gadget (the jar's gadget_cut_paste id) collected the same 1-with-refusals / 3-with-stones pair, both replies showing 0 placed and 0 removed, and its water rig read 2 cells then 3 the same way; and both collections then centred their saved anchor's layer instead of the click: with a 3-cell row at the anchor and one stone at the click, range 1, the anchored click collected 2 (only the anchor's x=0,1) while the cleared anchor collected the click's 1, for the copy and the cut gadget alike; the other four gadgets' buffers were registered with their own Config.powerConfig capacities: the exchange buffer allowed 0, 2 and 3 of the three-cell rig at 0, 200 and 500000 FE (100 FE a cell) and the Cut/Paste buffer 2 at 100 FE (50 a cell), both planning the whole rig from an empty buffer in creative; and the template manager's carried recipe crafted it, the block placed from opposite sides faced south and north, its two-slot container took the Copy/Paste gadget from a hopper while refusing stone and kept slot 1's paper, the loot table gave its block item, and breaking it returned the block and its contents (its menu opened: two own slots over the container read the hopper's copy gadget and paper, and the player's 36 below); and the manager's template command saved a Copy/Paste gadget's 3-cell plan onto paper as a template named rig (read back from the block's own Items), listed it, refused that template on a Cut/Paste gadget while a saved redprint loaded there, and refused a stone in slot 1, and the held-cell preview drew 8 green ghost cubes on the grid range-2 building gadget and 0 when an ordinary stone was held"

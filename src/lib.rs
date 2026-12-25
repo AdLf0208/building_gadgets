@@ -19,8 +19,10 @@ pub mod runtime;
 pub mod support;
 
 use mod_api::{
-    self, ClientHost, ComponentTypesEvent, Flow, Hooks, MouseScrollingEvent, RegisterCommandsEvent,
-    Registrar, RegistrationContext, RunModCommandEvent, ServerHost,
+    self, ClientHost, ClientTickPostEvent, ComponentTypesEvent, Flow, Hooks,
+    ModelBakingCompletedEvent, MouseScrollingEvent, RegisterCommandsEvent, Registrar,
+    RegistrationContext, RenderLevelStageEvent, RunModCommandEvent, ServerHost,
+    StandaloneModelsEvent,
 };
 
 /// The mod has no state of its own: the gadget's state is in the stack's component,
@@ -85,5 +87,33 @@ impl Hooks for Mod {
     /// server command the chat path uses, since only the server writes the stack.
     fn mouse_scrolling(&self, host: &mut dyn ClientHost, event: &mut MouseScrollingEvent) -> Flow {
         support::scroll(host, event)
+    }
+
+    /// The held-cell preview's ghost-cube model, declared before client resources load.
+    fn standalone_models(
+        &self,
+        context: &RegistrationContext,
+        event: &mut StandaloneModelsEvent<'_>,
+    ) {
+        support::standalone_models(context, event);
+    }
+
+    /// Re-resolve the ghost model after every successful resource load.
+    fn model_baking_completed(
+        &self,
+        host: &mut dyn ClientHost,
+        _event: &mut ModelBakingCompletedEvent,
+    ) {
+        support::model_baking_completed(host);
+    }
+
+    /// Once a client tick: read the client's own held gadget component and build the ghost list.
+    fn client_tick_post(&self, host: &mut dyn ClientHost, _event: &mut ClientTickPostEvent) {
+        support::client_tick_post(host);
+    }
+
+    /// Draw the planned cells as green-tinted ghost cubes after translucent blocks.
+    fn render_level_stage(&self, host: &dyn ClientHost, event: &mut RenderLevelStageEvent<'_>) {
+        support::render_level_stage(host, event);
     }
 }

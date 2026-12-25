@@ -49,6 +49,9 @@ buffer (building 500000, exchanging 500000 at 100 FE a cell, Cut/Paste 5000000 a
 energy capability: a destination plan is capped to what the buffer pays for and
 names `not enough energy` when it is short (Copy's collection is free), and
 `/buildinggadgets2 energy <n>` reads and sets the held gadget's buffer.
+While the building gadget is held, the client also draws a green-tinted ghost-cube
+preview of the planned cells from the client's own held stack component
+(`local_equipment` at `ee172b7`), disappearing when an ordinary block is held.
 
 **The build is held in this version.** The SDK at the campaign pin has no
 placement call that names the acting player *and* lets a protection mod cancel
@@ -70,11 +73,11 @@ against the pinned game build; the SDK in `.horizon/sdk/` is fetched by
 `cargo horizon-mod` and never packed.
 
 ```text
-horizon-mod.toml               id, version 0.2.28, api 0.2, side both, [native] pins (ee172b7, game 26.4.1)
+horizon-mod.toml               id, version 0.2.29, api 0.2, side both, [native] pins (ee172b7, game 26.4.1)
 Cargo.toml                     one crate; the only dependency is horizon-mod-api
-src/lib.rs                     the one `impl Hooks` (five item parts, component, commands, wheel)
-src/support.rs                 game glue: component, inventory, the cleaned selection, the four destination plans, the template manager's container/menu/store, commands, wheel
-src/runtime.rs                 pure mode planners, the selection rules (deny tag, cleanBlockState), the shared destruction/exchange/Copy/Cut destination rule and plans, the per-gadget FE buffers, the placement hold, the border gate, the template rules and redprint store (135 tests)
+src/lib.rs                     the one `impl Hooks` (five item parts, component, commands, wheel, client preview hooks)
+src/support.rs                 game glue: component, inventory, the cleaned selection, the four destination plans, the template manager's container/menu/store, commands, wheel, client held-cell preview
+src/runtime.rs                 pure mode planners, the selection rules (deny tag, cleanBlockState), the shared destruction/exchange/Copy/Cut destination rule and plans, the per-gadget FE buffers, the placement hold, the border gate, the template rules, redprint store and ghost preview (149 tests)
 assets/buildinggadgets2/       item definitions, models, textures, lang (five gadgets, template, redprint, manager)
 data/buildinggadgets2/         item behaviour rows, the template manager block and menu, recipes, advancements, tab, the deny tag
 LICENSE, LICENSE-NOTICE.md     the MIT text and where the port came from (packed)
